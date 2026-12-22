@@ -1,0 +1,12 @@
+service: demo-shop
+endpoints:
+  - {method: GET, route: "/health", self_ms: 3}
+  - {method: GET, route: "/reports/daily", self_ms: 1200}
+  - method: GET
+    route: "/orders/{id}"
+    self_ms: 10
+    calls: {peer: inventory, name: "GET /stock/{id}", count: 6, each_ms: 60, parallel: false}
+  - method: GET
+    route: "/items/{id}"
+    self_ms: 5
+    cache: {key_prefix: "item:", miss_every: 4, hit_ms: 2, miss_ms: 120}

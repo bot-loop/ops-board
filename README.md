@@ -35,7 +35,7 @@
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 계획 |
 | `evidence/` | 임계 경로, 순차 호출, 캐시 미스 비용 | 계획 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
-| `local/` | Prometheus·Tempo·Grafana compose와 데모 서비스 | 계획 |
+| `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | 있음 |
 
 ## 권한 경계
@@ -57,6 +57,48 @@
 - `bot-approval`: 이슈 생성, 억제 PR, IP 차단을 `record.ProposedAction`으로 넘겨 승인받는다(차단은 2인)
 - `bot-guard`: 승인된 이슈 생성, 억제 PR 열기, IP 차단을 실행하고 readback으로 확인하는 쪽
 
+## 로컬 관측 스택
+
+- 흐름: 데모 → Collector(OTLP HTTP) → `out/otel/spans.jsonl`, Tempo, span 지표 → Prometheus. Grafana는 Tempo와 Prometheus를 읽음
+- 호스트 포트는 모두 `127.0.0.1`: Collector 20318, Tempo 20320, Prometheus 20090, Grafana 20300, 데모 20080
+- 지연·순차 호출·캐시 미스는 `local/scenario.yaml`에서 정함. 미스는 엔드포인트의 요청 순번이 `miss_every`의 배수일 때
+
+### trace 조회
+
+스택을 띄움. `out/otel`은 기동 전에 있어야 하고 `LOCAL_UID`·`LOCAL_GID`가 그 소유자여야 함.
+
+```sh
+mkdir -p out/otel
+export LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)
+docker compose -f local/compose.yaml up -d
+curl -s http://127.0.0.1:20320/ready          # ready
+```
+
+다른 터미널 둘에서 데모와 부하 생성기를 차례로 실행.
+
+```sh
+go run ./local/demo --scenario local/scenario.yaml --addr 127.0.0.1:20080 --otlp http://127.0.0.1:20318
+go run ./local/load --scenario local/scenario.yaml --target http://127.0.0.1:20080 --rps 5 --duration 60s
+```
+
+1분을 기다린 뒤 검색함. 방금 보낸 trace는 바로 검색되지 않음.
+
+```sh
+curl -s -G http://127.0.0.1:20320/api/search \
+  --data-urlencode 'q={ kind = server && span.http.route = "/orders/{id}" && duration >= 300ms }' \
+  -d start=$(($(date +%s)-3600)) -d end=$(date +%s)
+curl -s http://127.0.0.1:20320/api/v2/traces/<traceID>   # 위 응답의 traceID
+```
+
+- Prometheus 지표 이름: `traces_span_metrics_calls_total`, `traces_span_metrics_duration_milliseconds_bucket`
+- Grafana: <http://127.0.0.1:20300>의 Explore에서 Tempo, Prometheus를 고름
+
+끝나면 데모를 Ctrl+C로 멈추고 스택을 지움. `out/`은 남음.
+
+```sh
+docker compose -f local/compose.yaml down -v
+```
+
 ## 검증
 
 ```sh
@@ -69,7 +111,12 @@ go test -race ./...
 ## 확인한 것과 못 한 것
 
 - `sketch`, `export`: 합성 span으로 `go test -race`를 돌려 분위수 상대 오차, 병합, 키 수 상한, 원시 경로 거부, 골든 내보내기를 확인함
-- 실제 Collector·Tempo 출력으로는 넣어 보지 못함. 로컬 관측 스택(#1)이 아직 없음
+- `local/`: `go test -race`로 compose의 루프백 바인딩과 다이제스트 고정, 시나리오 거부, 데모 span, 부하 실패 집계를 확인함. 테스트에는 Docker가 필요 없음
+- 로컬 스택: 위 절차를 VM에서 Docker를 돌리는 arm64 macOS에서 실행함. Linux 호스트의 `LOCAL_UID` 매핑은 확인하지 못함
+- CI는 compose 파일의 문법까지만 검사하고 스택을 띄우지 않음
+- 스택을 하루 이상 돌린 적 없음
+- 위 실행의 `spans.jsonl`을 임시 코드로 `sketch`, `export`에 넣어 서버 span 300개가 창 줄 4개가 되는 것을 확인함. 이를 실행하는 명령은 아직 없음
+- Tempo 조회 응답은 `sketch`에 넣어 보지 못함
 - 키 수 상한 2,000(창)·300(서비스)은 가정값. 운영 자료로 다시 정해야 함. 운영 부하의 수집 시간과 SQLite 쓰기 지연도 재지 않음
 - 이 패키지를 주기 실행하는 `cmd/opsboard`는 아직 없음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
