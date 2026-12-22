@@ -30,15 +30,16 @@ const maxFingerprints = 50
 
 // 명령마다 success와 undecidable에 있어야 하는 Counts의 키. 그 밖의 키는 오류다.
 var countKeys = map[string][]string{
-	"candidates": {"candidates", "new", "returned", "suppressed", "issued", "undecided", "stopped", "evidence_missing"},
-	"cache-cost": {"prefixes", "unmapped", "evidence_missing"},
-	"collect":    {"files", "documents", "duplicate_documents", "spans", "accepted", "rejected", "export_rows", "empty_windows"},
+	"candidates":    {"candidates", "new", "returned", "suppressed", "issued", "undecided", "stopped", "evidence_missing"},
+	"cache-cost":    {"prefixes", "unmapped", "evidence_missing"},
+	"collect":       {"files", "documents", "duplicate_documents", "spans", "accepted", "rejected", "export_rows", "empty_windows"},
+	"collect-check": {"problems", "runs", "received", "notices"},
 }
 
 // Run은 실행 한 번의 사실이다.
 type Run struct {
 	BotVersion, Trigger, DataScope string
-	Command                        string // candidates, cache-cost, collect
+	Command                        string // candidates, cache-cost, collect, collect-check
 	TaskKey                        string
 	Status                         string // success, failure, timeout, undecidable
 	RuleID, RuleVersion            string // 규칙을 쓰지 않는 collect는 비움

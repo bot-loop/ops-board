@@ -21,8 +21,11 @@ var schemaSQL string
 //go:embed schema_v2.sql
 var schemaV2SQL string
 
+//go:embed schema_v3.sql
+var schemaV3SQL string
+
 // steps의 위치 i는 user_version i를 i+1로 올린다.
-var steps = []string{schemaSQL, schemaV2SQL}
+var steps = []string{schemaSQL, schemaV2SQL, schemaV3SQL}
 
 // Store는 SQLite 파일 하나다. 여러 고루틴에서 써도 된다.
 type Store struct {
@@ -73,6 +76,14 @@ func (s *Store) checkMeta(ctx context.Context, tx *sql.Tx, created bool) error {
 // Close는 저장소를 닫는다.
 func (s *Store) Close() error { return s.db.Close() }
 
+// MarkCollected는 collect가 at에 성공했음을 남긴다. 새 문서가 없는 실행도 여기에 남는다.
+func (s *Store) MarkCollected(ctx context.Context, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, "INSERT INTO collect_run (finished_at) VALUES (?) ON CONFLICT DO NOTHING", at.Unix()); err != nil {
+		return fmt.Errorf("sketch: 수집 실행 저장: %w", err)
+	}
+	return nil
+}
+
 // Prune은 보관 기간이 지난 창과 문서 기록을 지우고 지운 endpoint_window 행 수를 돌려준다.
 func (s *Store) Prune(ctx context.Context, now time.Time) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -98,6 +109,11 @@ func (s *Store) Prune(ctx context.Context, now time.Time) (int64, error) {
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM cache_stats WHERE window_start + 3600 <= ?", cutoff.Unix()); err != nil {
 		return 0, fmt.Errorf("sketch: 캐시 창 통계 지우기: %w", err)
+	}
+	// 마지막 성공은 오래돼도 남겨 언제 멈췄는지 알 수 있게 한다.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM collect_run
+		WHERE finished_at < ? AND finished_at < (SELECT max(finished_at) FROM collect_run)`, cutoff.Unix()); err != nil {
+		return 0, fmt.Errorf("sketch: 수집 실행 지우기: %w", err)
 	}
 	// 문서 기록은 그 안의 span이 모두 TooOld가 된 뒤에 지운다.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM ingested_document WHERE ingested_at < ?", cutoff.Add(-s.cfg.FutureSkew).Unix()); err != nil {

@@ -15,6 +15,7 @@ const (
 	exitUsage       = 2 // 인자나 규칙 파일 오류. 실행하지 않음
 	exitUndecidable = 3 // 수집 자료가 없어 판정 불가. 결과 JSON은 냄
 	exitRecord      = 4 // 실행 기록이나 결과를 저장하지 못함
+	exitProblem     = 5 // 검사를 끝냈고 문제를 찾음. 결과 JSON은 냄
 )
 
 const usage = `사용법:
@@ -24,6 +25,8 @@ const usage = `사용법:
   opsboard cache-cost --db <파일> --rules <파일> --owners <파일> --from <RFC3339> --to <RFC3339> [--top 10] [--tempo <URL>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard collect --in <디렉터리> --db <파일> --export-dir <디렉터리> [--window 48h] [--file-mode 0640] [--keep 168h] [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
+  opsboard collect-check --db <파일> --rules <파일> --alerts-db <파일> [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
   opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
@@ -51,6 +54,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return cacheCost(ctx, args[1:], e)
 		case "collect":
 			return collect(ctx, args[1:], e)
+		case "collect-check":
+			return collectCheck(ctx, args[1:], e)
 		case "state":
 			return state(ctx, args[1:], e)
 		}

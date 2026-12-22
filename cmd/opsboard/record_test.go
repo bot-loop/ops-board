@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -288,4 +290,27 @@ func TestSummarizeCandidates(t *testing.T) {
 	if !maps.Equal(counts, want) || !slices.Equal(fingerprints, []string{"new", "back"}) {
 		t.Errorf("counts = %v, fingerprints = %v", counts, fingerprints)
 	}
+}
+
+// after는 결과를 쓴 뒤에만 부르고, 실패하면 종료 코드 4다.
+func TestRecordedAfter(t *testing.T) {
+	run := recordFlags{botVersion: "test", trigger: "schedule", dataScope: "internal"}.run("collect")
+	run.TaskKey = "collect:t"
+	counts := map[string]int64{"files": 0, "documents": 0, "duplicate_documents": 0, "spans": 0, "accepted": 0, "rejected": 0,
+		"export_rows": 0, "empty_windows": 0}
+	var stdout, stderr strings.Builder
+	spanFile := filepath.Join(t.TempDir(), "spans.jsonl")
+	code := recorded(t.Context(), env{Stdout: &stdout, Stderr: &stderr, Now: time.Now}, run, spanFile, "",
+		func(context.Context) (outcome, error) {
+			return outcome{code: exitProblem, body: []byte("body"), counts: counts, after: func(context.Context) error {
+				if stdout.String() != "body" {
+					t.Errorf("결과보다 먼저 부름: %q", stdout.String())
+				}
+				return errors.New("after 실패")
+			}}, nil
+		})
+	if code != exitRecord || !strings.Contains(stderr.String(), "after 실패") {
+		t.Errorf("%d %s", code, stderr.String())
+	}
+	wantAttrs(t, oneSpan(t, spanFile), map[string]any{"bot.execution_status": "failure"})
 }
