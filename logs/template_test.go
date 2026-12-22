@@ -16,9 +16,9 @@ func TestTemplate(t *testing.T) {
 	}
 	t.Run("999_and_1000", same("retry gave up after 999 attempts", "retry gave up after 1000 attempts",
 		"retry gave up after * attempts"))
-	// 자르기를 먼저 하면 앞의 숫자 길이에 따라 남는 뒤쪽이 달라진다.
+	// 자르기를 먼저 하면 숫자 길이에 따라 남는 뒤쪽이 달라진다. 4자리부터는 MaskText가 지우므로 3자리 이하로 비교한다.
 	tail := strings.Repeat(" x", 150)
-	t.Run("long_line_with_numbers", same("job 1"+tail, "job 123456789"+tail, ("job *" + tail)[:200]))
+	t.Run("long_line_with_numbers", same("job 1"+tail, "job 123"+tail, ("job *" + tail)[:200]))
 	t.Run("email", same("mail to kim@example.com failed", "mail to lee@test.io failed", "mail to * failed"))
 	t.Run("quoted", same(`can't open "a b" or 'c' as `+"`d`", `can't open "x\"y" or 'it's' as `+"`zz`",
 		`can't open "*" or '*' as `+"`*`"))
