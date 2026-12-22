@@ -301,13 +301,21 @@ func evidenceRequest(rule rules.Slow, c outputEndpoint) (evidence.Request, error
 
 func milliseconds(ms float64) time.Duration { return time.Duration(ms * float64(time.Millisecond)) }
 
+// --out 결과 파일의 권한이다.
+const (
+	// 봇 실행의 결과는 받는 쪽 계정이 파일 그룹으로 읽는다.
+	resultFileMode os.FileMode = 0o640
+	// vote와 state의 결과에는 사람 id가 들어갈 수 있어 만든 계정만 읽는다.
+	personFileMode os.FileMode = 0o600
+)
+
 // emit은 v를 JSON 하나로 낸다.
 func emit(path string, v any, stdout io.Writer) error {
 	data, err := encode(v)
 	if err != nil {
 		return err
 	}
-	return write(path, data, stdout)
+	return write(path, data, personFileMode, stdout)
 }
 
 // encode는 v를 JSON 한 줄로 만든다. HTML 이스케이프를 끈다.
@@ -401,8 +409,8 @@ func buildOutput(rule rules.Slow, r rules.Report, records []candidate.Record, kn
 	return out
 }
 
-// write는 path가 비면 stdout에 쓰고, 아니면 같은 디렉터리의 임시 파일에 쓴 뒤 이름을 바꾼다.
-func write(path string, data []byte, stdout io.Writer) (err error) {
+// write는 path가 비면 stdout에 쓰고, 아니면 같은 디렉터리의 임시 파일에 쓰고 권한을 mode로 맞춘 뒤 이름을 바꾼다.
+func write(path string, data []byte, mode os.FileMode, stdout io.Writer) (err error) {
 	if path == "" {
 		if _, err := stdout.Write(data); err != nil {
 			return fmt.Errorf("결과 쓰기: %w", err)
@@ -420,6 +428,10 @@ func write(path string, data []byte, stdout io.Writer) (err error) {
 			err = errors.Join(err, os.Remove(tmp.Name()))
 		}
 	}()
+	// CreateTemp의 권한은 0600이라 이름을 바꾸기 전에 직접 정한다.
+	if err := tmp.Chmod(mode); err != nil {
+		return fmt.Errorf("결과 권한: %w", err)
+	}
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("결과 쓰기: %w", err)
 	}

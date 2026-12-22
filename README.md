@@ -140,6 +140,12 @@ sudo install -d -o <수집 계정> -g ops-board-read -m 2750 /var/lib/ops-board/
 sudo usermod -aG ops-board-read <읽는 계정>
 ```
 
+`propose`의 `--out-dir`과 `--out`을 두는 디렉터리도 같은 방식으로 만들고 받는 쪽 계정을 그 그룹에 넣음.
+
+- 제안 문서와 첨부, 봇 실행의 `--out` 결과는 `0640`
+- `vote`와 `state list`의 `--out` 결과는 사람 id가 들어갈 수 있어 `0600`
+- 앞 버전이 `0600`으로 낸 제안 문서는 다시 쓰지 않음. `chmod 0640`, `chgrp`로 고침
+
 ### cron
 
 매시 6분에 한 번 실행. 창 닫힘 유예 5분 뒤임.
@@ -210,7 +216,7 @@ go run ./cmd/opsboard burn --prometheus http://127.0.0.1:20090 --rules rules/bur
 ### 음소거 확인
 
 - `--alertmanager`를 주면 `GET /api/v2/silences`를 읽음. 음소거를 만들거나 지우지 않음. 토큰 환경 변수는 `OPSBOARD_ALERTMANAGER_TOKEN`
-- 음소거한 알림은 `notices`에서 빠지고 `muted`에 `notice`, `silence_id`, `until`로 남음. 만료 뒤에도 열려 있으면 `kind`가 `mute_expired`인 알림으로 다시 냄
+- 음소거한 알림은 `notices`에서 빠지고 `muted`에 `notice`, `silence_id`, `until`로 남음. 음소거가 유효한 동안 `muted`의 `notice.kind`는 `muted`. 만료 뒤에도 열려 있으면 `kind`가 `mute_expired`인 알림으로 다시 냄
 - 지금 심각도를 넣은 라벨에 모든 매처가 맞아야 함. ticket에서 page로 오른 발생은 오른 뒤에 시작한 음소거만 적용
 - `mute_checked`가 false면 음소거를 확인하지 않은 결과. 조회에 실패하면 알림을 모두 내고 stderr에 경고
 
@@ -607,6 +613,7 @@ go test -race ./...
 - 읽는 쪽 계정: arm64 Linux 컨테이너에서 디렉터리 `10001:20000` `2750`에 `collect`를 실행해 파일이 `0640`임을 확인함. 그룹의 다른 사용자는 읽기 성공·쓰기 거부, 그룹 밖 사용자는 읽기 거부
 - ontology 수집기(bot-loop/ontology#19)와의 실제 연결, 쿠버네티스 `fsGroup`, 하루 수 GB가 넘는 입력의 실행 시간은 확인하지 못함. 매번 전부 다시 읽으므로 Collector의 `max_backups`로 입력 크기를 제한해야 함
 - cron 예와 계정 만들기 명령은 실제 호스트에서 실행하지 않음. `opsboard`를 주기 실행하는 구성은 저장소에 없음
+- 제안 문서와 `--out` 결과의 권한(#43): `go test -race`로 권한 값만 확인함. 다른 사용자 계정으로 읽는 확인은 돌리지 않음
 - `runrecord`, 실행 기록: 합성 span으로 `Validate`, 종료 코드, 실패 기록, 저장 실패, 라우트 미포함을 `go test -race`로 확인함
 - 봇 정의의 bot-runtime 등록은 별도 PR이고, 대사(bot-loop/bot-runtime#30, #39)는 확인하지 못함
 - `evidence`: 합성 trace와 가짜 Tempo 서버로 임계 경로, 순차 호출, ID 형식, 토큰·응답 상한·이름 가리기를 `go test -race`로 확인함

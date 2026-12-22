@@ -175,6 +175,8 @@ func runBurn(ctx context.Context, o burnOptions, q metrics.Querier, silences ale
 		if err := alerts.RecordMuted(ctx, n, id, now); err != nil {
 			return res, err
 		}
+		// Due의 kind는 음소거한 적이 있으면 mute_expired다. 지금 막혀 있는 알림에는 쓰지 않는다.
+		n.Kind = alert.KindMuted
 		i := slices.IndexFunc(active, func(s alert.Silence) bool { return s.ID == id })
 		out.Muted = append(out.Muted, mutedNotice{Notice: n, SilenceID: id, Until: stamp(active[i].EndsAt)})
 	}

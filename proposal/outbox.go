@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 )
 
+// fileMode는 문서와 첨부의 권한이다. 받는 쪽 계정은 Dir의 그룹에 들어 읽는다.
+const fileMode fs.FileMode = 0o640
+
 // Outbox는 제안을 Dir의 파일로 낸다.
 type Outbox struct{ Dir string }
 
@@ -56,6 +59,10 @@ func writeFile(path string, data []byte) (err error) {
 			err = errors.Join(err, os.Remove(tmp.Name()))
 		}
 	}()
+	// CreateTemp의 권한은 0600이라 이름을 바꾸기 전에 직접 정한다.
+	if err := tmp.Chmod(fileMode); err != nil {
+		return fmt.Errorf("proposal: 권한: %w", err)
+	}
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("proposal: 쓰기: %w", err)
 	}

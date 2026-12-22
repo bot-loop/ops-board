@@ -345,3 +345,21 @@ func TestOutboxAttachmentFailureLeavesNoDocument(t *testing.T) {
 		t.Errorf("%v %v", entries, err)
 	}
 }
+
+// 받는 쪽 계정은 그룹으로 읽는다. 문서와 첨부 모두 0640이어야 한다.
+func TestOutboxFileMode(t *testing.T) {
+	out := Outbox{Dir: t.TempDir()}
+	d := Document{ID: "id", Attachments: []Attachment{{Name: "body.md", Bytes: []byte("본문")}}}
+	if err := out.Submit(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"id.json", "id.body.md"} {
+		info, err := os.Stat(filepath.Join(out.Dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode() != 0o640 {
+			t.Errorf("%s: %v", name, info.Mode())
+		}
+	}
+}
