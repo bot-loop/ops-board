@@ -232,7 +232,7 @@ func runLogErrors(ctx context.Context, o logErrorsOptions, p logErrorsPlan, now 
 func scanLogs(ctx context.Context, dir string, cfg logs.Config, open func(string) (*os.File, error)) (*logs.Scanner, error) {
 	for range maxScans {
 		scan := logs.NewScanner(cfg)
-		err := scanOnce(ctx, scan, dir, open)
+		err := scanOnce(ctx, dir, time.Time{}, scan.Read, open)
 		if errors.Is(err, errRotated) {
 			continue
 		}
@@ -241,13 +241,20 @@ func scanLogs(ctx context.Context, dir string, cfg logs.Config, open func(string
 	return nil, fmt.Errorf("%w: %d번 나열해도 같음", errRotated, maxScans)
 }
 
-func scanOnce(ctx context.Context, scan *logs.Scanner, dir string, open func(string) (*os.File, error)) error {
+// readFunc는 열어 둔 로그 한 파일을 읽는다.
+type readFunc func(context.Context, io.Reader) error
+
+// scanOnce는 dir의 로그를 이름순으로 read에 넘긴다. 마지막으로 고친 시각이 since보다 이른 파일은 건너뛴다.
+func scanOnce(ctx context.Context, dir string, since time.Time, read readFunc, open func(string) (*os.File, error)) error {
 	files, err := listInputs(dir)
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
-		if err := scanFile(ctx, scan, filepath.Join(dir, f.Name()), f, open); err != nil {
+		if f.ModTime().Before(since) {
+			continue
+		}
+		if err := scanFile(ctx, filepath.Join(dir, f.Name()), f, read, open); err != nil {
 			return fmt.Errorf("%s: %w", f.Name(), err)
 		}
 	}
@@ -255,7 +262,7 @@ func scanOnce(ctx context.Context, scan *logs.Scanner, dir string, open func(str
 }
 
 // scanFile은 collect처럼 연 시점의 마지막 줄바꿈까지만 읽는다.
-func scanFile(ctx context.Context, scan *logs.Scanner, path string, listed fs.FileInfo,
+func scanFile(ctx context.Context, path string, listed fs.FileInfo, read readFunc,
 	open func(string) (*os.File, error)) error {
 	f, err := open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -276,7 +283,7 @@ func scanFile(ctx context.Context, scan *logs.Scanner, path string, listed fs.Fi
 	if err != nil {
 		return err
 	}
-	return scan.Read(ctx, io.NewSectionReader(f, 0, n))
+	return read(ctx, io.NewSectionReader(f, 0, n))
 }
 
 // readAlerts는 [from, to)와 겹치는 발생 가운데 서비스가 있는 것이다.

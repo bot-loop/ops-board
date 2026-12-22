@@ -1,0 +1,24 @@
+schema: ops-board.block_rule.v1
+id: block-abuse
+severity: ticket
+window: 5m
+grace: 30s
+client:
+  trusted_hops: 0        # 게이트웨이 앞의 자기 프록시 수
+  peer_in_xff: true
+  trusted_proxies: []    # trusted_hops가 1 이상이면 필수
+  ipv4_prefix: 32
+  ipv6_prefix: 64
+  max_clients: 200000
+checks:
+  - {id: login-rate, path: /login, min_requests: 100}
+  - {id: error-ratio, path: /, min_requests: 300, min_error_ratio: 0.9}
+  - {id: total-rate, path: /, min_requests: 3000}
+max_targets: 20
+never_block:             # 자기 공인 대역, 사무실, 감시 시스템. 실제 값은 배포 설정에 둠
+  - 192.0.2.0/24
+proposal:
+  gateway: local-envoy
+  ttl: 1h
+  cooldown: 2h
+  max_per_day: 20

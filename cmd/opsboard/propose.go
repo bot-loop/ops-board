@@ -51,6 +51,8 @@ type proposeMuteOutput struct {
 func propose(ctx context.Context, args []string, e env) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "block":
+			return proposeBlock(ctx, args[1:], e)
 		case "mute":
 			return proposeMute(ctx, args[1:], e)
 		case "issue":

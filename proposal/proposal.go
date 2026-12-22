@@ -23,7 +23,7 @@ type Document struct {
 	Version      string       `json:"action_type_version"`
 	RequestedBy  string       `json:"requested_by"`
 	OnBehalfOf   string       `json:"on_behalf_of,omitempty"` // person:<id>
-	Params       any          `json:"params"`                 // MuteParams
+	Params       any          `json:"params"`                 // MuteParams, IssueParams, BlockParams
 	Reason       string       `json:"reason"`
 	EvidenceRefs []string     `json:"evidence_refs"`
 	Attachments  []Attachment `json:"attachments"` // 없으면 []

@@ -16,6 +16,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/bot-loop/ops-board/alert"
+	"github.com/bot-loop/ops-board/block"
 	"github.com/bot-loop/ops-board/rules"
 )
 
@@ -181,6 +182,65 @@ func TestActionDefinitionsMatch(t *testing.T) {
 		if limits["duration"] != maxMuteSeconds || limits["matchers"] != maxMatchers*1000+maxMatcherBytes ||
 			limits["reason"] != maxReasonBytes {
 			t.Errorf("%v", limits)
+		}
+	})
+	t.Run("block_ip", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/block_ip.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:8]) != ActionBlockVersion {
+			t.Errorf("버전 %x", sum[:8])
+		}
+		var def struct {
+			ID         string
+			Parameters []struct {
+				Name     string
+				Required bool
+				Max      int `yaml:"max"`
+			}
+			Validation []struct {
+				ID   string
+				Rule struct{ Args map[string]any }
+			}
+			Submission struct {
+				Approvals int
+				ExpiresIn int `yaml:"expires_in"`
+			}
+			Limits struct {
+				PerDay int `yaml:"per_day"`
+			}
+		}
+		if err := yaml.Load(data, &def); err != nil {
+			t.Fatal(err)
+		}
+		var names, fields []string
+		limits := map[string]int{}
+		for _, p := range def.Parameters {
+			names = append(names, p.Name)
+			if !p.Required {
+				t.Errorf("%s가 필수가 아님", p.Name)
+			}
+			limits[p.Name] = p.Max
+		}
+		for f := range reflect.TypeFor[BlockParams]().Fields() {
+			fields = append(fields, f.Tag.Get("json"))
+		}
+		if def.ID != ActionBlock || !slices.Equal(names, fields) {
+			t.Errorf("%s %v %v", def.ID, names, fields)
+		}
+		width := map[string]any{}
+		for _, v := range def.Validation {
+			if v.ID == "max_width" {
+				width = v.Rule.Args
+			}
+		}
+		if width["v4"] != block.MinBitsV4 || width["v6"] != block.MinBitsV6 {
+			t.Errorf("폭 %v", width)
+		}
+		if limits["ttl"] != int(block.MaxTTL/time.Second) || def.Submission.Approvals != block.Approvals ||
+			def.Submission.ExpiresIn != int(block.ApprovalValid/time.Second) || def.Limits.PerDay != block.MaxPerDay {
+			t.Errorf("%v %+v %+v", limits, def.Submission, def.Limits)
 		}
 	})
 	t.Run("create_issue", func(t *testing.T) {
