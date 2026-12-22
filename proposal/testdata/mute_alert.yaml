@@ -1,0 +1,38 @@
+api_version: action_type.v1
+id: mute_alert
+version: auto
+description: 알림 규칙 하나를 정한 시간 동안 음소거한다
+owner_team: team:platform
+risk: medium
+executor: guard
+target: {param: alert, object_type: Alert}
+parameters:
+  - {name: alert, type: object_ref, object_types: [Alert], required: true}
+  - {name: matchers, type: string_list, max_items: 16, max_item_bytes: 256, required: true}
+  - {name: duration, type: duration, max: 604800, required: true}
+  # 512자를 모두 받는 UTF-8 바이트 상한
+  - {name: reason, type: string, max_bytes: 2048, required: true}
+proposers: {bots: [ops-board], roles: [oncall]}
+validation:
+  - id: single_alert
+    rule: {name: matchers_single_alert, args: {matchers: matchers, alert: alert}}
+    stages: [propose, sign]
+    message: 매처가 알림 규칙 하나에만 맞지 않음
+  - id: slo_needs_incident
+    rule: {name: slo_alert_has_incident, args: {alert: alert}}
+    stages: [propose, sign]
+    message: tier 1 SLO 호출 알림은 열린 장애가 있을 때만 음소거할 수 있음
+  - id: active_mutes
+    rule: {name: active_mutes_max, args: {alert: alert, max: 20}}
+    stages: [propose, sign]
+    message: 팀의 동시 음소거가 20개를 넘음
+submission: {approvals: 1, approver_roles: [oncall], role_scope: target_owner, distinct: true, self_approval: forbid, bind_sha: none, expires_in: 3600}
+effect: {handler: mute_alert, idempotency_key: proposal_id, readback: required}
+ontology_edits:
+  - create: Mute
+    set:
+      until: {now_plus: duration}
+      reason: {param: reason}
+revert: {kind: action_and_expiry, action: unmute_alert}
+limits: {per_target_open_proposals: 1, per_day: 50}
+audit: {sensitive_params: [], record: [alert, matchers, duration]}

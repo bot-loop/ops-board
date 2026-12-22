@@ -1,0 +1,9 @@
+# 음소거 제안 규칙. 사람이 PR로 바꾼다. 계약은 docs/design/v0.2.md의 #9 절.
+schema: ops-board.mute_rule.v1
+id: mute-noisy
+lookback: 336h
+min_occurrences: 4
+max_needed: 0
+min_not_needed_people: 2
+duration: 72h
+cooldown: 168h

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bot-loop/ops-board/internal/sqlitedb"
 )
 
 var at = time.Date(2026, 12, 22, 4, 6, 0, 0, time.UTC)
@@ -226,5 +228,37 @@ func TestNoticeJSONAndLabels(t *testing.T) {
 	n.Service = ""
 	if got := Labels(n.Occurrence); !maps.Equal(got, labels) {
 		t.Errorf("%v", got)
+	}
+}
+
+func TestOpenUpgradesSchema1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	db, err := sqlitedb.Open(t.Context(), path, []string{schemaSQL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := Fingerprint("slo-burn", "demo-shop-latency")
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO occurrence
+		(fingerprint, number, rule_id, rule_version, subject, severity, code, fired_at)
+		VALUES (?, 1, 'slo-burn', 'v1', 'demo-shop-latency', 'ticket', 'burn_72h_6h', ?)`, fp, at.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var version int
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatalf("%d %v", version, err)
+	}
+	if _, err := s.Vote(t.Context(), Vote{fp, 1, "person:a", VoteNeeded}, at); err != nil {
+		t.Fatal(err)
+	}
+	if got := due(t, s); len(got) != 1 || got[0].Kind != KindFired {
+		t.Errorf("%+v", got)
 	}
 }

@@ -36,19 +36,22 @@ var countKeys = map[string][]string{
 	"card":          {"items_ok", "items_empty", "items_failed", "items_not_configured"},
 	"collect":       {"files", "documents", "duplicate_documents", "spans", "accepted", "rejected", "export_rows", "empty_windows"},
 	"collect-check": {"problems", "runs", "received", "notices"},
+	"propose-mute":  {"alerts", "eligible", "proposed", "cooling_down", "over_limit", "rejected"},
 }
 
 // Run은 실행 한 번의 사실이다.
 type Run struct {
 	BotVersion, Trigger, DataScope string
-	Command                        string // burn, card, candidates, cache-cost, collect, collect-check
+	Command                        string // burn, card, candidates, cache-cost, collect, collect-check, propose-mute
 	TaskKey                        string
 	Status                         string // success, failure, timeout, undecidable
 	RuleID, RuleVersion            string // 규칙을 쓰지 않는 collect는 비움
 	OutputRef                      string // sha256:<결과 JSON의 해시>. 결과가 없으면 비움
 	Latency                        time.Duration
 	Counts                         map[string]int64
-	Fingerprints                   []string // 이번에 새로 나왔거나 되돌아온 open 후보
+	Fingerprints                   []string               // 이번에 새로 나왔거나 되돌아온 open 후보
+	Proposed                       *record.ProposedAction // 이번에 낸 제안. 실행 권한은 없다
+	OnBehalfOf                     string                 // 제안을 요청한 person:<id>. 없으면 비움
 }
 
 // Check는 실행 전에 알 수 있는 값을 검사한다.
@@ -115,10 +118,21 @@ func own(r Run) (record.Span, error) {
 		}
 		s[attrPrefix+k] = r.Counts[k]
 	}
+	var proposed string
+	if r.Proposed != nil {
+		b, err := json.Marshal(r.Proposed)
+		if err == nil {
+			_, err = record.ParseAction(string(b))
+		}
+		errs = append(errs, err)
+		proposed = string(b)
+	}
 	for k, v := range map[string]string{
-		record.RuleID:      r.RuleID,
-		record.RuleVersion: r.RuleVersion,
-		record.OutputRef:   r.OutputRef,
+		record.ProposedActionKey: proposed,
+		record.OnBehalfOf:        r.OnBehalfOf,
+		record.RuleID:            r.RuleID,
+		record.RuleVersion:       r.RuleVersion,
+		record.OutputRef:         r.OutputRef,
 	} {
 		if v != "" {
 			s[k] = v

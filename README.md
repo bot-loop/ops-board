@@ -14,7 +14,7 @@
 - "최근 D일 중 N일 이상 업무 시간대 p50이 T ms 이상" 같은 규칙으로 후보를 내고, 지문(fingerprint)으로 중복 후보를 하나로 합친다
 - 후보의 근거로 임계 경로 상위 span, 순차 호출 여부, 캐시 미스 비용을 붙인다
 - 다중 윈도 번레이트(burn rate)로 호출 알림과 이슈 전환 알림을 분류한다
-- 알림 반응 투표를 집계해 억제 제안 PR을 연다. 머지는 사람이 한다
+- 알림 반응 투표를 집계해 `mute_alert` 액션 제안을 낸다. 승인은 사람이, 실행은 bot-guard가 한다
 - "이슈로 만들기", "차단" 제안을 `bot-approval`로 넘긴다. 차단은 2인 승인과 만료 시각이 필수다
 - 수집이 멈추면 정상으로 간주하지 않고 알린다
 
@@ -29,13 +29,15 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
-| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트만 있음 |
+| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트, 음소거 제안만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
-| `alert/` | 알림 지문, 발생, 내보낸 기록의 SQLite 저장 | 있음 |
+| `alert/` | 알림 지문, 발생, 내보낸 기록, 투표, 음소거 기록의 SQLite 저장 | 있음 |
 | `card/` | 알림 하나의 초동 카드(증거 다섯 항목) | 있음 |
+| `score/` | 사람의 반응을 Score JSON Lines로 저장 | 있음 |
+| `proposal/` | 승인받을 액션 제안 문서와 파일 제출 | `mute_alert`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성, 검사, JSON Lines 저장 | 있음 |
 | `metrics/` | Prometheus 즉시·범위 조회와 식 만들기 | 있음 |
 | `internal/backend/` | 관측 백엔드의 읽기 전용 HTTP 조회 | 있음 |
@@ -174,7 +176,7 @@ cron 예. `collect`(매시 6분) 뒤에 실행.
 
 ```sh
 go run ./cmd/opsboard burn --prometheus http://127.0.0.1:20090 --rules rules/burn.yaml --alerts-db out/alerts.db \
-  --bot-version 0.1.0 --trigger human --data-scope internal [--out out/burn.json]
+  --bot-version 0.1.0 --trigger human --data-scope internal [--alertmanager http://127.0.0.1:9093] [--out out/burn.json]
 ```
 
 | 판정 | 조건 | 알림 |
@@ -199,6 +201,31 @@ go run ./cmd/opsboard burn --prometheus http://127.0.0.1:20090 --rules rules/bur
 ```cron
 * * * * * /usr/local/bin/opsboard burn --prometheus http://127.0.0.1:20090 --rules /etc/ops-board/burn.yaml --alerts-db /var/lib/ops-board/alerts.db --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal >/dev/null
 ```
+
+### 음소거 확인
+
+- `--alertmanager`를 주면 `GET /api/v2/silences`를 읽음. 음소거를 만들거나 지우지 않음. 토큰 환경 변수는 `OPSBOARD_ALERTMANAGER_TOKEN`
+- 음소거한 알림은 `notices`에서 빠지고 `muted`에 `notice`, `silence_id`, `until`로 남음. 만료 뒤에도 열려 있으면 `kind`가 `mute_expired`인 알림으로 다시 냄
+- 지금 심각도를 넣은 라벨에 모든 매처가 맞아야 함. ticket에서 page로 오른 발생은 오른 뒤에 시작한 음소거만 적용
+- `mute_checked`가 false면 음소거를 확인하지 않은 결과. 조회에 실패하면 알림을 모두 내고 stderr에 경고
+
+## 반응 투표와 음소거 제안
+
+```sh
+go run ./cmd/opsboard vote --alerts-db out/alerts.db --fingerprint <지문> --occurrence <번호> \
+  --by person:<id> --value <needed|not_needed> [--scores-out out/scores.jsonl]
+go run ./cmd/opsboard propose mute --alerts-db out/alerts.db --rules rules/mute.yaml --out-dir out/proposals \
+  --bot-version 0.1.0 --trigger human --data-scope internal
+```
+
+- `needed`는 「봐야 했음」, `not_needed`는 「안 봐도 됐음」. 한 사람이 한 발생에 한 표이고 다시 내면 마지막 값
+- `--by`는 `person:` 뒤에 소문자, 숫자, `_`, `-`. 이메일과 표시 이름은 받지 않음. 본인 확인은 하지 않음
+- 표는 `helpful_reaction` Score로도 남음. 새로 만드는 Score 파일은 0600
+- 제안 조건은 `rules/mute.yaml`. 14일 안에 4번 이상 발생, 지금 ticket, 「봐야 했음」 0명, 「안 봐도 됐음」 서로 다른 2명 이상. 기간 72h, 같은 알림은 168h 안에 다시 제안하지 않음
+- page 알림은 제안하지 않고, 매처에는 `severity="ticket"`을 넣음
+- 한 번 실행에 제안 하나. `<out-dir>/<ID>.json`으로 냄. 승인 전까지 알림은 계속 나감. 제출(bot-loop/bot-runtime#29)과 실행(bot-loop/bot-guard#26)은 아직 없음
+- 종료 코드: 0 실행 완료(제안이 없어도 0), 1 저장소 실패나 거부한 파라미터(`rejected`), 2 인자·규칙 파일 오류, `--data-scope customer`, 없는 지문이나 발생(`vote`), 4 실행 기록·결과·Score·제안 저장 실패
+- 계약은 `docs/design/v0.2.md`의 #9 절
 
 ## 알림 초동 카드
 
@@ -289,26 +316,27 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 
 ## 실행 기록
 
-`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
-- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`). span을 못 남기면 결과를 내지 않고 종료 코드 4
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`). span을 못 남기면 결과를 내지 않고 종료 코드 4
 - 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
 - 결과 쓰기에서 실패하면 종료 코드는 4지만 span은 이미 `success`나 `undecidable`로 남아 있음
-- `state` 명령은 span 대신 상태 파일의 `candidate_event`에 남음
+- `state` 명령은 span 대신 상태 파일의 `candidate_event`에, `vote`는 알림 저장소의 `vote_event`에 남음
 - 서비스 이름, 라우트, span 이름, 오류 문구는 span에 넣지 않음
 
 | 속성 | 값 |
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`. 다시 실행해도 같은 값 |
-| `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5 포함) |
-| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`. 다시 실행해도 같은 값 |
+| `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5, `propose mute`가 파라미터를 거부한 종료 코드 1 포함) |
+| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost` |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(음소거 조회가 붙기 전까지 0). `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute` |
+| `bot.proposed_action` | `propose mute`가 제안을 냈을 때만. 액션, `alert:<지문>`, 규칙 id·버전·지문 |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -394,4 +422,8 @@ go test -race ./...
 - 로컬 스택에서 데모 부하 180초 뒤 `burn`의 지문으로 `card`를 실행해 `series`, `traces`는 `ok`, `compare`, `deploys`, `pods`는 `empty`임을 확인함. Tempo를 멈추고 다시 실행하면 `traces`만 `failed`(`connect`)
 - `card`의 `deploys`, `pods`는 kube-state-metrics가 붙은 환경에서 확인하지 못함. 이름과 라벨은 v2.21.0 문서 기준이고 `rules/card.yaml`의 값과 데모 대상은 가정값
 - 첫 정보 시간의 기준선과 한 달 뒤 비교, 메신저 게시는 하지 않음
+- `vote`, `propose mute`, 음소거 확인: 합성 신호와 가짜 Alertmanager로 조건 만족·미달, 넓은 매처 거부, 심각도 상향, 만료, 조회 실패, 재제안 간격을 `go test -race`로 확인함
+- 실제 Alertmanager에 붙여 `burn --alertmanager`를 실행해 보지는 않음. 응답 형식은 v0.35.1 openapi 기준
+- `rules/mute.yaml`의 `duration`, `cooldown`은 가정값. 실제 투표와 운영 알림으로는 확인하지 않음
+- 제안의 제출, 승인, 실행과 Score 전송은 확인하지 못함
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
