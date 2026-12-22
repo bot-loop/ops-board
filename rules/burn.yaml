@@ -1,0 +1,22 @@
+# SLO 번레이트 규칙. 계약은 docs/design/v0.2.md의 #8 절.
+# 창 쌍과 배수는 SRE Workbook의 권장 시작값. objective, min_requests, 데모 SLO는 가정값.
+schema: ops-board.burn_rule.v1
+id: slo-burn
+period: 720h
+windows:
+  - {long: 1h, short: 5m, factor: 14.4, severity: page}
+  - {long: 6h, short: 30m, factor: 6, severity: page}
+  - {long: 72h, short: 6h, factor: 1, severity: ticket}
+min_requests: 100
+stopped: {window: 1h, compare_offset: 168h}
+slos:
+  - id: demo-shop-latency
+    service: demo-shop
+    objective: 0.99
+    total: {metric: traces_span_metrics_duration_milliseconds_count, labels: {service_name: demo-shop, span_kind: SPAN_KIND_SERVER}}
+    good: {metric: traces_span_metrics_duration_milliseconds_bucket, labels: {service_name: demo-shop, span_kind: SPAN_KIND_SERVER, le: "1000.0"}}
+  - id: demo-shop-errors
+    service: demo-shop
+    objective: 0.99
+    total: {metric: traces_span_metrics_calls_total, labels: {service_name: demo-shop, span_kind: SPAN_KIND_SERVER}}
+    errors: {metric: traces_span_metrics_calls_total, labels: {service_name: demo-shop, span_kind: SPAN_KIND_SERVER, status_code: STATUS_CODE_ERROR}}

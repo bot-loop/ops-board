@@ -115,7 +115,7 @@ func TestMissOnPathFailures(t *testing.T) {
 		t.Fatalf("사라진 trace: %+v %v", got, err)
 	}
 	for _, key := range []string{"search", "t"} {
-		f := &fake{matches: matches, traces: map[string]Trace{"t": ok}, fail: map[string]error{key: &BackendError{reasonTimeout}}}
+		f := &fake{matches: matches, traces: map[string]Trace{"t": ok}, fail: map[string]error{key: &BackendError{Reason: reasonTimeout}}}
 		if got, err := MissOnPath(t.Context(), f, CacheMissQuery{}); !errors.Is(err, ErrBackend) || got != (OnPath{}) {
 			t.Errorf("%s: %+v %v", key, got, err)
 		}

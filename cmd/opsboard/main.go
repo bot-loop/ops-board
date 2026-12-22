@@ -19,6 +19,9 @@ const (
 )
 
 const usage = `사용법:
+  opsboard burn --prometheus <URL> --rules <파일> --alerts-db <파일> [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
+    (Prometheus 토큰은 환경 변수 OPSBOARD_PROMETHEUS_TOKEN)
   opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--tempo <URL>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
     (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
@@ -48,6 +51,8 @@ func main() {
 func run(ctx context.Context, args []string, e env) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "burn":
+			return burn(ctx, args[1:], e)
 		case "candidates":
 			return candidates(ctx, args[1:], e)
 		case "cache-cost":

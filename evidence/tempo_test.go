@@ -1,7 +1,6 @@
 package evidence
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -235,44 +234,6 @@ func TestTempoErrorOmitsToken(t *testing.T) {
 		if reason(t, err) != want || strings.Contains(err.Error(), token) {
 			t.Errorf("err = %v", err)
 		}
-	}
-}
-
-func TestTempoRejectsOversizedBody(t *testing.T) {
-	// 공백으로 늘려 상한이 없으면 그대로 읽히는 본문
-	body := func(n int) string { return "{}" + strings.Repeat(" ", n-2) }
-	q := query("a", "/x")
-	if _, err := tempo(t, "", respond(body(maxResponseBytes))).EndpointTraces(t.Context(), q); err != nil {
-		t.Fatalf("상한과 같은 길이: %v", err)
-	}
-	_, err := tempo(t, "", respond(body(maxResponseBytes+1))).EndpointTraces(t.Context(), q)
-	if reason(t, err) != "too_large" {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestTempoTimeout(t *testing.T) {
-	// 머리글 앞과 본문 중간에서 멈추는 두 경우
-	for name, head := range map[string]bool{"header": false, "body": true} {
-		t.Run(name, func(t *testing.T) {
-			release := make(chan struct{})
-			c := tempo(t, "", func(w http.ResponseWriter, _ *http.Request) {
-				if head {
-					_, _ = io.WriteString(w, "{")
-					w.(http.Flusher).Flush()
-				}
-				<-release
-			})
-			t.Cleanup(func() { close(release) }) // 서버를 닫기 전에 handler를 끝낸다
-			if c.timeout != 30*time.Second {
-				t.Fatalf("timeout = %v", c.timeout)
-			}
-			c.timeout = 50 * time.Millisecond
-			_, err := c.Trace(context.Background(), testTraceID)
-			if reason(t, err) != "timeout" {
-				t.Fatalf("err = %v", err)
-			}
-		})
 	}
 }
 

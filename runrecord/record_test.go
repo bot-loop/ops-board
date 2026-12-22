@@ -178,3 +178,20 @@ func TestSpanCollectCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSpanBurn(t *testing.T) {
+	r := valid()
+	r.Command, r.TaskKey = "burn", "burn:t"
+	r.Counts = map[string]int64{"slos": 2, "page": 1, "ticket": 0, "stopped": 0, "low_traffic": 0, "no_data": 1, "notices": 1, "muted": 0}
+	s, err := Span(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s["bot.ops_board.no_data"] != int64(1) || s["bot.ops_board.command"] != "burn" {
+		t.Errorf("%v", s)
+	}
+	delete(r.Counts, "muted")
+	if _, err := Span(r); err == nil {
+		t.Error("muted 없이 통과")
+	}
+}
