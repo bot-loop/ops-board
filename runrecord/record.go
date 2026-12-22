@@ -37,6 +37,8 @@ var countKeys = map[string][]string{
 	"collect":       {"files", "documents", "duplicate_documents", "spans", "accepted", "rejected", "export_rows", "empty_windows"},
 	"collect-check": {"problems", "runs", "received", "notices"},
 	"log-errors":    {"records", "errors", "templates", "alerted", "known", "new", "returned", "over_limit", "unparsed"},
+	"propose-block": {"records", "dropped", "clients", "targets", "excluded", "over_limit", "cooling_down", "waiting",
+		"proposed", "rejected", "notices"},
 	"propose-issue": {"proposed"},
 	"propose-mute":  {"alerts", "eligible", "proposed", "cooling_down", "over_limit", "rejected"},
 	"report":        {"new", "returned", "converted", "deltas", "pending", "notices", "scores"},
@@ -45,7 +47,7 @@ var countKeys = map[string][]string{
 // Run은 실행 한 번의 사실이다.
 type Run struct {
 	BotVersion, Trigger, DataScope string
-	Command                        string // burn, card, candidates, cache-cost, collect, collect-check, log-errors, propose-issue, propose-mute, report
+	Command                        string // burn, card, candidates, cache-cost, collect, collect-check, log-errors, propose-block, propose-issue, propose-mute, report
 	TaskKey                        string
 	Status                         string // success, failure, timeout, undecidable
 	RuleID, RuleVersion            string // 규칙을 쓰지 않는 collect는 비움

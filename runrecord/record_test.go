@@ -268,3 +268,26 @@ func TestSpanLogErrorsCounts(t *testing.T) {
 		t.Fatal("unparsed 없이 통과")
 	}
 }
+
+func TestSpanProposeBlock(t *testing.T) {
+	r := valid()
+	r.Command, r.TaskKey = "propose-block", "propose-block:t"
+	r.Counts = map[string]int64{}
+	for _, k := range []string{"records", "dropped", "clients", "targets", "excluded", "over_limit", "cooling_down", "waiting",
+		"proposed", "rejected", "notices"} {
+		r.Counts[k] = 1
+	}
+	r.Proposed = &record.ProposedAction{Action: "block_ip", Target: "203.0.113.7/32", Reason: "block-abuse@v f"}
+	s, err := Span(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s["bot.proposed_action"] != `{"action":"block_ip","target":"203.0.113.7/32","reason":"block-abuse@v f"}` ||
+		s["bot.ops_board.waiting"] != int64(1) {
+		t.Errorf("%v", s)
+	}
+	delete(r.Counts, "dropped")
+	if _, err := Span(r); err == nil || !strings.Contains(err.Error(), "dropped") {
+		t.Fatal(err)
+	}
+}

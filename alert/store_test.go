@@ -252,7 +252,7 @@ func TestOpenUpgradesSchema1(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	var version int
-	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatalf("%d %v", version, err)
 	}
 	if _, err := s.Vote(t.Context(), Vote{fp, 1, "person:a", VoteNeeded}, at); err != nil {
@@ -260,6 +260,36 @@ func TestOpenUpgradesSchema1(t *testing.T) {
 	}
 	if got := due(t, s); len(got) != 1 || got[0].Kind != KindFired {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestOpenUpgradesSchema2(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	db, err := sqlitedb.Open(t.Context(), path, []string{schemaSQL, schemaV2SQL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO mute_proposal (fingerprint, proposed_on, proposal_id)
+		VALUES ('f', '2026-12-22', 'p')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var version int
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatalf("%d %v", version, err)
+	}
+	if got, err := s.LastProposed(t.Context()); err != nil || got["f"] != "2026-12-22" {
+		t.Errorf("%v %v", got, err)
+	}
+	if n, err := s.BlockProposalCount(t.Context(), "g", "c"); err != nil || n != 0 {
+		t.Errorf("%d %v", n, err)
 	}
 }
 

@@ -19,11 +19,14 @@ var schemaSQL string
 //go:embed schema_v2.sql
 var schemaV2SQL string
 
+//go:embed schema_v3.sql
+var schemaV3SQL string
+
 // Store는 알림 SQLite 파일 하나다.
 type Store struct{ db *sql.DB }
 
 // steps의 위치 i는 user_version i를 i+1로 올린다.
-var steps = []string{schemaSQL, schemaV2SQL}
+var steps = []string{schemaSQL, schemaV2SQL, schemaV3SQL}
 
 // Open은 파일이 없으면 만든다.
 func Open(ctx context.Context, path string) (*Store, error) {

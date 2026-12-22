@@ -1,0 +1,53 @@
+api_version: action_type.v1
+id: block_ip
+version: auto
+description: 게이트웨이에서 IP 대역을 만료 시각까지 차단한다
+owner_team: team:security
+risk: high
+executor: guard
+target: {param: cidr, object_type: IpBlock, creates: true}
+parameters:
+  - {name: cidr, type: cidr, required: true}
+  - {name: ttl, type: duration, required: true, max: 86400}
+  - {name: gateway, type: enum, values_from: config.gateways, required: true}
+  - {name: evidence, type: object_ref, object_types: [Alert, Incident], required: true}
+proposers: {bots: [ops-board], roles: [security-oncall]}
+validation:
+  - id: public_only
+    rule: {name: cidr_not_in, args: {param: cidr, ranges: [private, reserved, loopback, link_local]}}
+    stages: [propose, sign, execute]
+    message: 사설·예약 대역은 차단할 수 없음
+  - id: max_width
+    rule: {name: cidr_prefix_min, args: {param: cidr, v4: 24, v6: 48}}
+    stages: [propose, sign, execute]
+    message: IPv4는 /24, IPv6는 /48보다 넓게 차단할 수 없음
+  - id: not_allowlisted
+    rule: {name: cidr_disjoint, args: {param: cidr, config: config.never_block}}
+    stages: [propose, sign, execute]
+    message: 차단 금지 목록과 겹치는 대역임
+  - id: no_active_overlap
+    rule: {name: no_active_overlap, args: {param: cidr}}
+    stages: [propose, sign]
+    message: 이미 차단 중인 대역과 겹침
+submission:
+  approvals: 2
+  approver_roles: [security-approver]
+  role_scope: global
+  distinct: true
+  self_approval: forbid
+  bind_sha: none
+  expires_in: 1800
+effect: {handler: block_ip, idempotency_key: proposal_id, readback: required}
+ontology_edits:
+  - create: IpBlock
+    set:
+      cidr: {param: cidr}
+      gateway: {param: gateway}
+      expires_at: {now_plus: ttl}
+      reason: {proposal: reason}
+      applied_at: {now: true}
+      readback_ok: {const: true}
+  - {link: block_for, from: {created: IpBlock}, to: {param: evidence}}
+revert: {kind: action_and_expiry, action: unblock_ip}
+limits: {per_target_open_proposals: 1, per_day: 50}
+audit: {sensitive_params: [], record: [cidr, ttl, gateway, evidence]}
