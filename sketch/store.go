@@ -18,6 +18,12 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed schema_v2.sql
+var schemaV2SQL string
+
+// steps의 위치 i는 user_version i를 i+1로 올린다.
+var steps = []string{schemaSQL, schemaV2SQL}
+
 // Store는 SQLite 파일 하나다. 여러 고루틴에서 써도 된다.
 type Store struct {
 	db      *sql.DB
@@ -25,7 +31,7 @@ type Store struct {
 	mapping mapping.IndexMapping
 }
 
-// Open은 파일이 없으면 만들고, 있으면 스키마 버전과 상대 오차를 대조한다.
+// Open은 파일이 없으면 만들고, 있으면 옛 스키마를 올린 뒤 상대 오차를 대조한다.
 func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -35,7 +41,7 @@ func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("%w: %w", ErrBadConfig, err)
 	}
 	s := &Store{cfg: cfg, mapping: m}
-	s.db, err = sqlitedb.Open(ctx, path, []string{schemaSQL}, s.checkMeta)
+	s.db, err = sqlitedb.Open(ctx, path, steps, s.checkMeta)
 	switch {
 	case err == nil:
 		return s, nil
@@ -86,6 +92,12 @@ func (s *Store) Prune(ctx context.Context, now time.Time) (int64, error) {
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM window_stats WHERE window_start + 3600 <= ?", cutoff.Unix()); err != nil {
 		return 0, fmt.Errorf("sketch: 창 통계 지우기: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM cache_window WHERE window_start + 3600 <= ?", cutoff.Unix()); err != nil {
+		return 0, fmt.Errorf("sketch: 캐시 창 지우기: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM cache_stats WHERE window_start + 3600 <= ?", cutoff.Unix()); err != nil {
+		return 0, fmt.Errorf("sketch: 캐시 창 통계 지우기: %w", err)
 	}
 	// 문서 기록은 그 안의 span이 모두 TooOld가 된 뒤에 지운다.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM ingested_document WHERE ingested_at < ?", cutoff.Add(-s.cfg.FutureSkew).Unix()); err != nil {

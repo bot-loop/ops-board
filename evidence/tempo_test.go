@@ -275,3 +275,19 @@ func TestTempoTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestTempoCacheMissTraces(t *testing.T) {
+	var q string
+	c := tempo(t, "", func(w http.ResponseWriter, r *http.Request) {
+		q = r.URL.Query().Get("q")
+		respond(fixture(t, "tempo-search.json"))(w, r)
+	})
+	got, err := c.CacheMissTraces(t.Context(), CacheMissQuery{Service: `a"b`, KeyPrefix: `item:\`, From: time.Unix(1000, 0), To: time.Unix(4600, 0), Limit: 3})
+	if err != nil || len(got) != 1 || got[0].TraceID != testTraceID {
+		t.Fatal(got, err)
+	}
+	want := `{ resource.service.name = "a\"b" && span.opsboard.cache.key_prefix = "item:\\" && span.opsboard.cache.hit = false }`
+	if q != want {
+		t.Errorf("q = %s", q)
+	}
+}

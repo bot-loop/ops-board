@@ -8,4 +8,5 @@ var (
 	ErrNotBusinessDay = errors.New("rules: 업무일이 아님")
 	ErrDayOpen        = errors.New("rules: 업무 시간대가 아직 닫히지 않음")
 	ErrBadKnown       = errors.New("rules: 쓸 수 없는 known_issues 파일")
+	ErrBadOwners      = errors.New("rules: 잘못된 cache_owners 파일")
 )

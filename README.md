@@ -29,14 +29,14 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `candidates`, `state`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `candidates`, `cache-cost`, `state`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
 | `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
 | `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
-| `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 임계 경로와 순차 호출만 있음 |
+| `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 있음 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
 | `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | 있음 |
@@ -126,6 +126,30 @@ go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --da
 - 환경 변수 `OPSBOARD_TEMPO_TOKEN`: 있으면 `Authorization: Bearer`로 보냄. 이때 주소는 `https`나 `127.0.0.1`만 받음
 - 계약은 `docs/design/v0.1.md`의 #5 절
 
+## 캐시 미스 비용
+
+```sh
+go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --owners rules/cache-owners.yaml \
+  --from 2026-12-21T00:00:00Z --to 2026-12-22T00:00:00Z [--top 10] [--tempo http://127.0.0.1:20320] [--out out/cache-cost.json]
+```
+
+계측 규칙. OTel 의미 규약에 없는 속성이라 이 저장소가 정함.
+
+| 속성 | 타입 | 뜻 |
+|---|---|---|
+| `opsboard.cache.key_prefix` | 문자열 | 키의 고정된 앞부분. 예 `item:`. 키 전체를 넣지 않음 |
+| `opsboard.cache.hit` | 참거짓 | 적중이면 true |
+
+- 캐시 span은 SERVER가 아닌 span이고, 조회부터 미스 때 원본을 읽어 채우는 일까지 감쌈. 조회만 감싸면 비용이 0에 가깝게 나옴
+- 접두사는 `^[A-Za-z][A-Za-z0-9_.:/-]{0,63}$`. ID 모양(숫자 4자리 이상 연속, UUID, 긴 16진수 등)이 들어 있으면 버리고 `rejected.bad_prefix`로 셈
+- 길이가 1시간을 넘는 캐시 span은 버림. 접두사는 시간 창마다 500개, 서비스마다 50개까지
+- 시간 창의 비용(ms)은 미스 시간 합 - 미스 수 × 적중 평균. 음수는 캐시가 원본보다 느리다는 뜻이라 그대로 냄
+- `hit_baseline`: `hour`(그 창의 적중 평균), `range`(그 창에 적중이 없어 범위 평균), `none`(범위에도 없어 0). 여러 창이면 가장 약한 것
+- `--to`는 닫힌 시간 창의 끝(지금보다 5분 이상 지난 정시)까지
+- `--tempo`를 주면 비용 상위 `--top`개의 표본 미스(`evidence.sample_traces`개)가 요청의 임계 경로에 있는지 `critical_path`에 셈
+- 저장소와 경로는 `rules/cache-owners.yaml`에서 `(service, key_prefix)`가 같은 줄을 씀. 없으면 `null`. 사람이 PR로 고침
+- 계약은 `docs/design/v0.1.md`의 #6 절
+
 ## 후보 상태
 
 - 지문: 규칙 id, 서비스, 메서드, 라우트의 SHA-256. 규칙의 문턱값을 고쳐도 같은 후보
@@ -185,4 +209,9 @@ go test -race ./...
 - 로컬 스택의 Tempo 3.1.2에서 데모 `/orders/{id}` trace 하나를 읽어 `GET /stock/{id}` 순차 호출 6회가 임계 경로에 있는 것을 확인함. 만든 과거 자료가 없어 `opsboard candidates --tempo`를 실제 Tempo에 붙여 보지는 못함
 - 표본 수 등 `evidence`의 값은 가정값. 잘린 trace(`PARTIAL`) 응답, 여러 서비스에 걸친 trace의 시계 차이, 대용량 Tempo의 검색 시간은 확인하지 못함
 - Tempo가 응답하지 않으면 후보마다 30초를 기다려, 후보 20개면 `--timeout` 기본값 10분에 닿아 종료 코드 1이 됨
+- `cache-cost`: 합성 span으로 순위, 시간대별 합, 적중 없는 창, 음수, 접두사 거부와 상한, v1 파일 올리기를 `go test -race`로 확인함
+- 로컬 스택에서 데모 부하 30초를 `spans.jsonl`로 받아 임시 코드로 `sketch`에 넣고 `cache-cost --tempo`를 실행함. `item:` 적중 28, 미스 9, 표본 3건 모두 임계 경로 위. 닫힌 창을 기다리지 않으려고 사본에서 시계를 2시간 앞으로 둠
+- 실제 서비스에는 `opsboard.cache.*` 속성을 내는 계측이 없음. 붙이기 전까지 데모와 합성 span으로만 확인
+- v1 파일일 때 이미 넣은 문서의 캐시 span은 다시 넣어도 세지 않음
+- 접두사 수 상한 500·50은 가정값
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

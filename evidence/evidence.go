@@ -1,5 +1,5 @@
-// Package evidence는 후보 엔드포인트의 표본 trace에서 임계 경로와 순차 호출을 뽑는다.
-// 계약은 docs/design/v0.1.md의 #5 절에 있다.
+// Package evidence는 후보 엔드포인트의 표본 trace에서 임계 경로와 순차 호출을 뽑고 캐시 미스 비용을 계산한다.
+// 계약은 docs/design/v0.1.md의 #5, #6 절에 있다.
 package evidence
 
 import (
@@ -78,10 +78,19 @@ type EndpointQuery struct {
 	Limit       int
 }
 
+// CacheMissQuery는 한 (서비스, 접두사)의 캐시 미스 검색이다.
+type CacheMissQuery struct {
+	Service, KeyPrefix string
+	From, To           time.Time
+	Limit              int
+}
+
 // Source는 trace를 읽는 곳이다. *Tempo가 만족한다.
 type Source interface {
 	EndpointTraces(ctx context.Context, q EndpointQuery) ([]Match, error)
 	Trace(ctx context.Context, traceID string) (Trace, error)
+	// CacheMissTraces는 trace마다 걸린 미스 span 하나를 돌려준다.
+	CacheMissTraces(ctx context.Context, q CacheMissQuery) ([]Match, error)
 }
 
 // SlowDay는 후보가 느렸던 날 하루의 업무 시간대다.

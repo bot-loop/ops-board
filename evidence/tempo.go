@@ -112,11 +112,22 @@ func traceQL(q EndpointQuery) string {
 
 // EndpointTraces는 Source를 만족한다. trace마다 걸린 서버 span 하나를 돌려준다.
 func (t *Tempo) EndpointTraces(ctx context.Context, q EndpointQuery) ([]Match, error) {
+	return t.search(ctx, traceQL(q), q.From, q.To, q.Limit)
+}
+
+// CacheMissTraces는 Source를 만족한다. trace마다 걸린 미스 span 하나를 돌려준다.
+func (t *Tempo) CacheMissTraces(ctx context.Context, q CacheMissQuery) ([]Match, error) {
+	ql := "{ resource.service.name = " + quote(q.Service) + " && span.opsboard.cache.key_prefix = " + quote(q.KeyPrefix) +
+		" && span.opsboard.cache.hit = false }"
+	return t.search(ctx, ql, q.From, q.To, q.Limit)
+}
+
+func (t *Tempo) search(ctx context.Context, ql string, from, to time.Time, limit int) ([]Match, error) {
 	body, err := t.get(ctx, url.Values{
-		"q":     {traceQL(q)},
-		"start": {strconv.FormatInt(q.From.Unix(), 10)},
-		"end":   {strconv.FormatInt(q.To.Unix(), 10)},
-		"limit": {strconv.Itoa(q.Limit)},
+		"q":     {ql},
+		"start": {strconv.FormatInt(from.Unix(), 10)},
+		"end":   {strconv.FormatInt(to.Unix(), 10)},
+		"limit": {strconv.Itoa(limit)},
 		"spss":  {"1"},
 	}, "api", "search")
 	if err != nil {

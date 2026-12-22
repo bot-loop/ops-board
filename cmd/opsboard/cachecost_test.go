@@ -1,0 +1,169 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bot-loop/ops-board/sketch"
+)
+
+const ownersFile = "../../rules/cache-owners.yaml"
+
+// cacheDB는 접두사마다 적중 9건(2ms)과 미스 3건(missMS)을 2026-12-21 01시 창에 넣은 저장소다.
+func cacheDB(t *testing.T, missMS map[string]int) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := sketch.Open(t.Context(), path, sketch.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := time.Date(2026, 12, 21, 1, 1, 0, 0, time.UTC)
+	var spans []string
+	for prefix, miss := range missMS {
+		for i := range 12 {
+			hit, ms := i >= 3, 2
+			if !hit {
+				ms = miss
+			}
+			spans = append(spans, fmt.Sprintf(`{"traceId":"t","spanId":"%s%d","kind":1,"startTimeUnixNano":"%d","endTimeUnixNano":"%d",`+
+				`"attributes":[{"key":"opsboard.cache.key_prefix","value":{"stringValue":%q}},{"key":"opsboard.cache.hit","value":{"boolValue":%t}}]}`,
+				prefix, i, end.Add(-time.Duration(ms)*time.Millisecond).UnixNano(), end.UnixNano(), prefix, hit))
+		}
+	}
+	doc := `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"demo-shop"}}]},"scopeSpans":[{"spans":[` +
+		strings.Join(spans, ",") + `]}]}]}`
+	if _, err := s.IngestOTLP(t.Context(), strings.NewReader(doc), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func costArgs(db string, more ...string) []string {
+	return append([]string{"cache-cost", "--db", db, "--rules", ruleFile, "--owners", ownersFile,
+		"--from", "2026-12-21T00:00:00Z", "--to", "2026-12-22T00:00:00Z"}, more...)
+}
+
+func TestCacheCostOutput(t *testing.T) {
+	got := runAt(t, now, costArgs(cacheDB(t, map[string]int{"item:": 120}))...)
+	want := `{"schema":"ops-board.cache_cost.v1","from":"2026-12-21T00:00:00Z","to":"2026-12-22T00:00:00Z",` +
+		`"rejected":{"no_service":0,"bad_prefix":0,"no_hit":0,"key_limit":0},` +
+		`"prefixes":[{"service":"demo-shop","key_prefix":"item:","hits":9,"misses":3,"cost_ms":354,"hit_baseline":"hour",` +
+		`"repository":"bot-loop/ops-board","path":"local/demo","critical_path":{"status":"not_requested","checked":0,"on_path":0},` +
+		`"hours":[{"window_start":"2026-12-21T01:00:00Z","hits":9,"misses":3,"cost_ms":354}]}]}` + "\n"
+	if got.code != exitOK || got.stdout != want || got.stderr != "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCacheCostUnmappedOwner(t *testing.T) {
+	got := runAt(t, now, costArgs(cacheDB(t, map[string]int{"user:": 120}))...)
+	if got.code != exitOK || !strings.Contains(got.stdout, `"repository":null,"path":null`) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCacheCostNoSpans(t *testing.T) {
+	got := runAt(t, now, costArgs(database(t))...)
+	if got.code != exitOK || !strings.Contains(got.stdout, `"prefixes":[]`) || !strings.Contains(got.stderr, "캐시 span 없음") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func statusesOf(t *testing.T, s string) string {
+	t.Helper()
+	var out struct {
+		Prefixes []struct {
+			Prefix string `json:"key_prefix"`
+			Path   struct {
+				Status          string
+				Checked, OnPath int
+			} `json:"critical_path"`
+		}
+	}
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		t.Fatalf("%v: %s", err, s)
+	}
+	var list []string
+	for _, p := range out.Prefixes {
+		list = append(list, fmt.Sprintf("%s=%s,%d", p.Prefix, p.Path.Status, p.Path.Checked))
+	}
+	return strings.Join(list, " ")
+}
+
+func TestCacheCostCriticalPath(t *testing.T) {
+	db := cacheDB(t, map[string]int{"item:": 120, "user:": 50})
+	var limits []string
+	// 가짜 Tempo의 trace에는 검색에 걸린 span이 루트로 들어 있다.
+	ok := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/search" {
+			limits = append(limits, r.URL.Query().Get("limit"))
+			_, _ = w.Write([]byte(`{"traces":[{"traceID":"1","spanSets":[{"spans":[{"spanID":"00f067aa0ba902b7","durationNanos":"5"}]}]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"trace":{"resourceSpans":[{"scopeSpans":[{"spans":[{"spanId":"00f067aa0ba902b7","startTimeUnixNano":"1","endTimeUnixNano":"9"}]}]}]}}`))
+	})
+	got := runAt(t, now, costArgs(db, "--tempo", ok, "--top", "1")...)
+	if s := statusesOf(t, got.stdout); got.code != exitOK || s != "item:=ok,1 user:=skipped,0" {
+		t.Fatalf("%s %+v", s, got)
+	}
+	if !strings.Contains(got.stdout, `"checked":1,"on_path":1`) || len(limits) != 1 || limits[0] != "3" {
+		t.Errorf("limits = %v: %s", limits, got.stdout)
+	}
+
+	empty := server(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"traces":[]}`)) })
+	got = runAt(t, now, costArgs(db, "--tempo", empty)...)
+	if s := statusesOf(t, got.stdout); s != "item:=no_sample,0 user:=no_sample,0" {
+		t.Errorf("%s %+v", s, got)
+	}
+
+	broken := server(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	got = runAt(t, now, costArgs(db, "--tempo", broken)...)
+	if s := statusesOf(t, got.stdout); got.code != exitOK || s != "item:=unavailable,0 user:=unavailable,0" ||
+		!strings.Contains(got.stderr, "http_500") {
+		t.Errorf("%s %+v", s, got)
+	}
+}
+
+func TestCacheCostExitCodes(t *testing.T) {
+	db := cacheDB(t, map[string]int{"item:": 120})
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	dup := file(t, "o.yaml", "schema: ops-board.cache_owners.v1\nowners:\n"+
+		strings.Repeat(`  - {service: a, key_prefix: "k:", repository: o/r, path: p}`+"\n", 2))
+	// 뒤에 준 같은 인자가 앞의 값을 덮는다.
+	for name, c := range map[string]struct {
+		args []string
+		code int
+		msg  string
+	}{
+		"missing_db":   {costArgs(missing), exitFail, "missing.db"},
+		"corrupt_db":   {costArgs(file(t, "c.db", strings.Repeat("x", 200))), exitFail, "sketch"},
+		"owners_dup":   {costArgs(db, "--owners", dup), exitUsage, "cache_owners"},
+		"no_owners":    {costArgs(db, "--owners", missing), exitUsage, "대응 파일"},
+		"no_rule":      {costArgs(db, "--rules", missing), exitUsage, "규칙 파일"},
+		"bad_time":     {costArgs(db, "--from", "2026-12-21"), exitUsage, "--from"},
+		"not_on_hour":  {costArgs(db, "--from", "2026-12-21T00:30:00Z"), exitUsage, "시간 범위"},
+		"reversed":     {costArgs(db, "--from", "2026-12-22T00:00:00Z"), exitUsage, "시간 범위"},
+		"open_window":  {costArgs(db, "--to", "2026-12-22T01:00:00Z"), exitUsage, "닫힌 창"},
+		"no_from":      {costArgs(db, "--from", ""), exitUsage, "사용법"},
+		"top_zero":     {costArgs(db, "--top", "0"), exitUsage, "사용법"},
+		"positional":   {costArgs(db, "extra"), exitUsage, "사용법"},
+		"token_http":   {costArgs(db, "--tempo", "ftp://x"), exitUsage, "Tempo"},
+		"timeout":      {costArgs(db, "--timeout", "1ns"), exitFail, "deadline"},
+		"unknown_flag": {costArgs(db, "--nope"), exitUsage, "nope"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runAt(t, now, c.args...)
+			if got.code != c.code || got.stdout != "" || !strings.Contains(got.stderr, c.msg) {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
