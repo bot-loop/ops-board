@@ -47,8 +47,8 @@
 | `internal/loopback/` | 서버 주소의 루프백 검사 | 있음 |
 | `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 있음 |
 | `logs/` | 운영 로그 오류의 템플릿, 알림 없이 난 것 고르기, 코드 대조 | 있음 |
-| `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
-| `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
+| `block/` | 게이트웨이 접근 로그 해석, 클라이언트 IP 결정, 차단 제안 | 로그 해석과 클라이언트 IP만 있음 |
+| `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기, 합성 접근 로그 생성기 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | 있음 |
 
 ## 권한 경계
@@ -397,6 +397,38 @@ service:
 
 - 회전으로 지워지기 전에 한 주 분량이 남도록 `max_megabytes`, `max_backups`를 정해야 함
 
+## 게이트웨이 접근 로그
+
+`block` 패키지가 읽는 형식과 클라이언트 IP 규칙. 상한, 버리는 이유, 경로 정리는 `docs/design/v0.3.md`의 #14 절. 아직 이 패키지를 쓰는 `opsboard` 명령은 없음.
+
+- 한 줄에 JSON 객체 하나. 키는 `time`(RFC 3339), `peer`, `xff`, `path`, `status`. 모르는 키는 무시
+- 클라이언트 IP는 신뢰할 프록시 홉 수로만 정함. 0이면 `peer`, N이면 게이트웨이가 덧붙인 `peer`를 뗀 XFF의 오른쪽에서 N번째
+- 홉 수가 1 이상이면 `peer`와 그 사이의 항목이 `trusted_proxies` 안이어야 함. XFF가 모자라면 `peer`로 물러나지 않고 버림
+
+Envoy 1.40.2의 설정 예.
+
+```yaml
+log_format:
+  json_format:
+    time: "%START_TIME%"
+    peer: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%"
+    xff: "%REQ(X-FORWARDED-FOR)%"
+    path: "%PATH(NQ:PATH)%"
+    status: "%RESPONSE_CODE%"
+```
+
+- `path`에 `X-ENVOY-ORIGINAL-PATH`나 `ORIG_OR_PATH`를 쓰지 않음. `use_remote_address: false`인 Envoy는 클라이언트가 보낸 값을 그대로 기록함
+- `peer`에 `%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%`를 쓰지 않음. XFF의 주소가 모자라면 자기 로드밸런서가 클라이언트로 보임
+- 경로를 고쳐 쓰는 라우트가 있으면 규칙의 경로는 고친 뒤의 경로
+- `use_remote_address: true`면 로그의 `xff` 끝에 `peer`가 붙음(`peer_in_xff: true`)
+- 게이트웨이의 요청 헤더 상한(Envoy 기본 60KiB)을 85KiB보다 올리면 헤더를 부풀려 로그 줄이 `too_long`으로 버려지게 할 수 있음
+
+합성 로그. `--end`가 없으면 지금 시각의 분에서 끝나는 5분 창.
+
+```sh
+go run ./local/accessgen --out out/access/access.jsonl --seed 1 --hops 1 --forged-xff 192.0.2.1
+```
+
 ## 실행 기록
 
 `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `propose issue`, `log-errors`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
@@ -517,4 +549,6 @@ go test -race ./...
 - 같은 로그 줄이 두 파일에 있으면 두 번 셈. 로그 `trace_id`로 근거를 붙이지 않음. 문장을 실행 중에 만드는 코드는 `not_found`
 - `rules/logs.yaml`의 `max_new_per_week` 밖의 값은 가정값
 - `serve`, `screen`, 읽기 전용 열기: `httptest`와 합성 저장소로 렌더링, 이스케이프, `Host`·메서드 거부, 응답 헤더, 쓰기 거부를 `go test -race`로 확인함. arm64 macOS에서 `127.0.0.1:20081`에 띄워 `curl`로 200·403·405와 후보 상세를 확인함. 브라우저에서 CSP와 스타일 적용은 확인하지 못함
+- 위 설정의 Envoy 1.40.2(`use_remote_address: true`)를 컨테이너로 띄워 남긴 로그 3줄을 `block.Reader`로 읽어 위조한 XFF가 클라이언트로 나오지 않음을 홉 수 0에서 확인함. 홉 수 1 이상은 합성 로그로만 확인함
+- `block`, 합성 로그: 위조한 XFF, 홉 수 0·1·2, 잘못된 주소, 긴 줄, 창 경계를 `go test -race`로, `ParseLine`과 앞부분 위조를 CI의 fuzz 두 개(각 200,000번)로 확인함. Envoy 앞에 프록시를 둔 구성, 여러 XFF 헤더를 다르게 기록하는 다른 게이트웨이, 운영 로그는 확인하지 못함
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

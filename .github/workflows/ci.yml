@@ -23,3 +23,5 @@ jobs:
         with:
           version: v2.15.0
       - run: go test -race ./...
+      - run: go test -run='^$' -fuzz='^FuzzParseLine$' -fuzztime=200000x ./block
+      - run: go test -run='^$' -fuzz='^FuzzClientIgnoresPrefix$' -fuzztime=200000x ./block
