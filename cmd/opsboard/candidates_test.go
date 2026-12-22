@@ -77,8 +77,17 @@ func file(t *testing.T, name, content string) string {
 // stateDB는 sketch 저장소 옆의 상태 저장소 경로다.
 func stateDB(db string) string { return db + ".state" }
 
+// spansFile은 sketch 저장소 옆의 실행 기록 경로다.
+func spansFile(db string) string { return db + ".spans.jsonl" }
+
+// recordArgs는 실행 기록을 남기는 명령의 필수 인자다.
+func recordArgs(db string) []string {
+	return []string{"--bot-version", "test", "--trigger", "schedule", "--data-scope", "internal", "--spans-out", spansFile(db)}
+}
+
 func args(db, date string, more ...string) []string {
-	return append([]string{"candidates", "--db", db, "--rules", ruleFile, "--date", date, "--state-db", stateDB(db)}, more...)
+	out := append([]string{"candidates", "--db", db, "--rules", ruleFile, "--date", date, "--state-db", stateDB(db)}, recordArgs(db)...)
+	return append(out, more...)
 }
 
 func decode(t *testing.T, s string) candidatesJSON {
@@ -202,7 +211,7 @@ func TestCandidatesNoCollectionKeepsState(t *testing.T) {
 	}
 	// 같은 상태 저장소에, 판정 날짜의 자료가 없고 앞선 날은 빨라 not_satisfied인 자료를 준다.
 	fast := database(t, load{"a", "/x", workdays[:9], 10})
-	got := runAt(t, now, "candidates", "--db", fast, "--rules", ruleFile, "--date", "2026-12-21", "--state-db", stateDB(db))
+	got := runAt(t, now, args(fast, "2026-12-21", "--state-db", stateDB(db))...)
 	if got.code != exitUndecidable {
 		t.Fatalf("%+v", got)
 	}
@@ -226,13 +235,13 @@ func TestCandidatesExitCodes(t *testing.T) {
 		"corrupt_db":    {args(file(t, "c.db", strings.Repeat("x", 200)), "latest"), exitFail, "sketch"},
 		"stale_known":   {args(db, "latest", "--known", stale), exitFail, "as_of"},
 		"missing_known": {args(db, "latest", "--known", missing), exitFail, "known"},
-		"bad_rule":      {[]string{"candidates", "--db", db, "--rules", badRule, "--date", "latest", "--state-db", stateDB(db)}, exitUsage, "schema"},
-		"missing_rule":  {[]string{"candidates", "--db", db, "--rules", missing, "--date", "latest", "--state-db", stateDB(db)}, exitUsage, "규칙 파일"},
+		"bad_rule":      {args(db, "latest", "--rules", badRule), exitUsage, "schema"},
+		"missing_rule":  {args(db, "latest", "--rules", missing), exitUsage, "규칙 파일"},
 		"weekend":       {args(db, "2026-12-20"), exitUsage, "업무일"},
 		"open_day":      {args(db, "2026-12-22"), exitUsage, "닫히지"},
 		"bad_date":      {args(db, "yesterday"), exitUsage, "날짜"},
 		"timeout":       {args(db, "latest", "--timeout", "1ns"), exitFail, "deadline"},
-		"out_is_dir":    {args(db, "latest", "--out", outDir), exitFail, "이름 바꾸기"},
+		"out_is_dir":    {args(db, "latest", "--out", outDir), exitRecord, "이름 바꾸기"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -315,7 +324,7 @@ func TestCandidatesEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	one := file(t, "one.yaml", strings.Replace(string(rule), "max_candidates: 20", "max_candidates: 1", 1))
-	got := evidenceRun(t, "", []string{"candidates", "--db", db, "--rules", one, "--date", "latest", "--state-db", stateDB(db), "--tempo", tempo})
+	got := evidenceRun(t, "", args(db, "latest", "--rules", one, "--tempo", tempo))
 	if got.code != exitOK || got.stderr != "" {
 		t.Fatalf("%+v", got)
 	}

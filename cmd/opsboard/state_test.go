@@ -130,7 +130,7 @@ func TestStateExitCodes(t *testing.T) {
 		"missing_db":      {[]string{"state", "list", "--state-db", missing}, exitFail, "missing.db"},
 		"sketch_db":       {[]string{"state", "list", "--state-db", db}, exitFail, "스키마"},
 		"deadline":        {with("--timeout", "1ns"), exitFail, "deadline"},
-		"candidates_same": {[]string{"candidates", "--db", db, "--rules", ruleFile, "--date", "latest", "--state-db", db}, exitFail, "스키마"},
+		"candidates_same": {args(db, "latest", "--state-db", db), exitFail, "스키마"},
 		"stale_date":      {args(db, "2026-12-18"), exitUsage, "이른 날짜"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -34,6 +34,7 @@
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
+| `runrecord/` | 실행 한 번의 `record.Span` 생성, 검사, JSON Lines 저장 | 있음 |
 | `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
 | `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
 | `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 있음 |
@@ -105,7 +106,8 @@ docker compose -f local/compose.yaml down -v
 ## 늘 느린 엔드포인트 후보
 
 ```sh
-go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest --state-db out/candidates.db [--known known.json] [--tempo http://127.0.0.1:20320] [--out out/candidates.json]
+go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest --state-db out/candidates.db \
+  --bot-version 0.1.0 --trigger human --data-scope internal [--known known.json] [--tempo http://127.0.0.1:20320] [--out out/candidates.json]
 ```
 
 - 문턱값은 `rules/slow.yaml`. 사람이 PR로 바꿈
@@ -114,7 +116,7 @@ go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --da
 - `candidates`에는 규칙을 만족한 `open` 후보만 남음. `fingerprint`, `state`, `new`, `returned`, `return_count`가 붙음
 - `--known`은 이미 이슈가 있는 엔드포인트 목록(`ops-board.known_issues.v1`). 걸린 후보는 `issued`가 됨
 - `issued`, `suppressed` 후보는 `excluded`에 `reason`과 함께 남음
-- 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류나 마지막 판정보다 이른 날짜, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄). `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
+- 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류나 마지막 판정보다 이른 날짜, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄), 4 실행 기록이나 결과를 저장하지 못함. `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
 - 판정 규칙과 출력 형식은 `docs/design/v0.1.md`의 #3 절
 
 ### trace 근거
@@ -130,7 +132,8 @@ go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --da
 
 ```sh
 go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --owners rules/cache-owners.yaml \
-  --from 2026-12-21T00:00:00Z --to 2026-12-22T00:00:00Z [--top 10] [--tempo http://127.0.0.1:20320] [--out out/cache-cost.json]
+  --from 2026-12-21T00:00:00Z --to 2026-12-22T00:00:00Z \
+  --bot-version 0.1.0 --trigger human --data-scope internal [--top 10] [--tempo http://127.0.0.1:20320] [--out out/cache-cost.json]
 ```
 
 계측 규칙. OTel 의미 규약에 없는 속성이라 이 저장소가 정함.
@@ -149,6 +152,32 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 - `--tempo`를 주면 비용 상위 `--top`개의 표본 미스(`evidence.sample_traces`개)가 요청의 임계 경로에 있는지 `critical_path`에 셈
 - 저장소와 경로는 `rules/cache-owners.yaml`에서 `(service, key_prefix)`가 같은 줄을 씀. 없으면 `null`. 사람이 PR로 고침
 - 계약은 `docs/design/v0.1.md`의 #6 절
+
+## 실행 기록
+
+`candidates`와 `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+
+- 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기. span을 못 남기면 결과를 내지 않고 종료 코드 4
+- 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
+- 결과 쓰기에서 실패하면 종료 코드는 4지만 span은 이미 `success`나 `undecidable`로 남아 있음
+- `state` 명령은 span 대신 상태 파일의 `candidate_event`에 남음
+- 서비스 이름, 라우트, span 이름, 오류 문구는 span에 넣지 않음
+
+| 속성 | 값 |
+|---|---|
+| `bot.id` | `ops-board` |
+| `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`. 다시 실행해도 같은 값 |
+| `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure` |
+| `bot.rule_id`, `bot.rule_version` | `rules/slow.yaml`의 `id`와 파일 해시 |
+| `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
+| `bot.latency_ms` | 실행 시간 |
+| `bot.ops_board.command` | `candidates`, `cache-cost` |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. 실패하면 없음 |
+| `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
+
+- `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
 
 ## 후보 상태
 
@@ -205,6 +234,8 @@ go test -race ./...
 - 라우트 표기가 바뀐 배포는 새 지문이 됨. 자동으로 잇지 않음
 - 거절 상한 180일은 가정값
 - `opsboard`를 주기 실행하는 구성은 아직 없음
+- `runrecord`, 실행 기록: 합성 span으로 `Validate`, 종료 코드, 실패 기록, 저장 실패, 라우트 미포함을 `go test -race`로 확인함
+- 봇 정의의 bot-runtime 등록은 별도 PR이고, 대사(bot-loop/bot-runtime#30, #39)는 확인하지 못함
 - `evidence`: 합성 trace와 가짜 Tempo 서버로 임계 경로, 순차 호출, ID 형식, 토큰·응답 상한·이름 가리기를 `go test -race`로 확인함
 - 로컬 스택의 Tempo 3.1.2에서 데모 `/orders/{id}` trace 하나를 읽어 `GET /stock/{id}` 순차 호출 6회가 임계 경로에 있는 것을 확인함. 만든 과거 자료가 없어 `opsboard candidates --tempo`를 실제 Tempo에 붙여 보지는 못함
 - 표본 수 등 `evidence`의 값은 가정값. 잘린 trace(`PARTIAL`) 응답, 여러 서비스에 걸친 trace의 시계 차이, 대용량 Tempo의 검색 시간은 확인하지 못함

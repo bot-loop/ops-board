@@ -1,0 +1,167 @@
+package runrecord
+
+import (
+	"bytes"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bot-loop/bot-record/record"
+)
+
+func valid() Run {
+	return Run{
+		BotVersion: "0.1.0", Trigger: "schedule", DataScope: "internal",
+		Command: "cache-cost", TaskKey: "cache-cost:a/b", Status: "success",
+		RuleID: "slow", RuleVersion: "sha256:1", OutputRef: "sha256:2",
+		Latency: 1500 * time.Millisecond,
+		Counts:  map[string]int64{"prefixes": 2, "unmapped": 1, "evidence_missing": 0},
+	}
+}
+
+func TestSpanAttributes(t *testing.T) {
+	got, err := Span(valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := record.Span{
+		"bot.id": "ops-board", "bot.version": "0.1.0", "bot.trigger": "schedule", "bot.data_scope": "internal",
+		"bot.task_key": "cache-cost:a/b", "bot.execution_status": "success",
+		"bot.rule_id": "slow", "bot.rule_version": "sha256:1", "bot.output_ref": "sha256:2", "bot.latency_ms": int64(1500),
+		"bot.ops_board.command": "cache-cost", "bot.ops_board.prefixes": int64(2),
+		"bot.ops_board.unmapped": int64(1), "bot.ops_board.evidence_missing": int64(0),
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSpanInvalid(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*Run)
+		msg    string
+	}{
+		"bad_trigger":     {func(r *Run) { r.Trigger = "cron" }, "bot.trigger"},
+		"bad_data_scope":  {func(r *Run) { r.DataScope = "public" }, "bot.data_scope"},
+		"no_bot_version":  {func(r *Run) { r.BotVersion = "" }, "bot.version"},
+		"no_task_key":     {func(r *Run) { r.TaskKey = "" }, "bot.task_key"},
+		"bad_status":      {func(r *Run) { r.Status = "ok" }, "bot.execution_status"},
+		"no_rule_id":      {func(r *Run) { r.RuleID = "" }, "bot.rule_id"},
+		"no_rule_version": {func(r *Run) { r.RuleVersion = "" }, "bot.rule_version"},
+		"missing_count":   {func(r *Run) { delete(r.Counts, "unmapped") }, "unmapped"},
+		"unknown_count":   {func(r *Run) { r.Counts["routes"] = 1 }, "routes"},
+		"unknown_command": {func(r *Run) { r.Command, r.Counts = "state", nil }, "모르는 명령"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := valid()
+			c.change(&r)
+			s, err := Span(r)
+			if s != nil || err == nil || !strings.Contains(err.Error(), c.msg) {
+				t.Fatalf("s = %v, err = %v", s, err)
+			}
+		})
+	}
+}
+
+// 실패한 실행은 수가 없어도 남고, collect는 규칙이 없어도 남는다.
+func TestSpanOptional(t *testing.T) {
+	r := valid()
+	r.Status, r.Counts, r.OutputRef = "failure", nil, ""
+	s, err := Span(r)
+	if _, ok := s["bot.output_ref"]; err != nil || ok {
+		t.Fatalf("s = %v, err = %v", s, err)
+	}
+	r = valid()
+	r.Command, r.RuleID, r.RuleVersion = "collect", "", ""
+	r.Counts = map[string]int64{}
+	for _, k := range countKeys["collect"] {
+		r.Counts[k] = 0
+	}
+	s, err = Span(r)
+	if _, ok := s["bot.rule_id"]; err != nil || ok {
+		t.Fatalf("s = %v, err = %v", s, err)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	r := Run{BotVersion: "0.1.0", Trigger: "human", DataScope: "customer"}
+	if err := Check(r); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Run){
+		"bad_trigger":    func(r *Run) { r.Trigger = "cron" },
+		"bad_data_scope": func(r *Run) { r.DataScope = "" },
+		"no_bot_version": func(r *Run) { r.BotVersion = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := r
+			change(&bad)
+			if Check(bad) == nil {
+				t.Fatal("오류 없음")
+			}
+		})
+	}
+}
+
+func TestOwnHasNoCoreAttributes(t *testing.T) {
+	s, err := Own(valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{record.BotID, record.BotVersion, record.Trigger, record.TaskKey, record.ExecutionStatus, record.DataScope} {
+		if v, ok := s[k]; ok {
+			t.Errorf("%s = %v", k, v)
+		}
+	}
+	if s["bot.ops_board.command"] != "cache-cost" || s["bot.rule_id"] != "slow" {
+		t.Errorf("s = %v", s)
+	}
+	r := valid()
+	r.RuleID = ""
+	if s, err := Own(r); err == nil || s != nil {
+		t.Errorf("s = %v, err = %v", s, err)
+	}
+}
+
+func TestSpanFingerprintLimit(t *testing.T) {
+	var list []string
+	for i := range 53 {
+		list = append(list, strconv.Itoa(i))
+	}
+	for _, c := range []struct {
+		n       int
+		omitted any
+	}{{50, nil}, {53, int64(3)}} {
+		r := valid()
+		r.Fingerprints = list[:c.n]
+		s, err := Span(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := s["bot.ops_board.fingerprints"].(string)
+		if !slices.Equal(strings.Split(got, ","), list[:50]) || s["bot.ops_board.fingerprints_omitted"] != c.omitted {
+			t.Errorf("n = %d: %v", c.n, s)
+		}
+	}
+}
+
+func TestAppend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out", "spans.jsonl")
+	for _, id := range []string{"a", "b"} {
+		if err := Append(path, record.Span{"bot.id": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, []byte(`{"bot.id":"a"}`+"\n"+`{"bot.id":"b"}`+"\n")) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if err := Append(filepath.Join(path, "x"), record.Span{}); err == nil {
+		t.Error("파일 아래 경로에 씀")
+	}
+}

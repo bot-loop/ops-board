@@ -47,8 +47,9 @@ func cacheDB(t *testing.T, missMS map[string]int) string {
 }
 
 func costArgs(db string, more ...string) []string {
-	return append([]string{"cache-cost", "--db", db, "--rules", ruleFile, "--owners", ownersFile,
-		"--from", "2026-12-21T00:00:00Z", "--to", "2026-12-22T00:00:00Z"}, more...)
+	out := append([]string{"cache-cost", "--db", db, "--rules", ruleFile, "--owners", ownersFile,
+		"--from", "2026-12-21T00:00:00Z", "--to", "2026-12-22T00:00:00Z"}, recordArgs(db)...)
+	return append(out, more...)
 }
 
 func TestCacheCostOutput(t *testing.T) {

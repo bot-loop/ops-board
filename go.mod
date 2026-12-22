@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/DataDog/sketches-go v1.4.8
+	github.com/bot-loop/bot-record v0.1.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
