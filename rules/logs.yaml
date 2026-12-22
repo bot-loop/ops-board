@@ -1,0 +1,11 @@
+# 운영 로그의 조용한 오류 규칙. 사람이 PR로 바꾼다. 계약은 docs/design/v0.2.md의 #22 절.
+schema: ops-board.log_rule.v1
+id: silent-error
+timezone: Asia/Seoul
+min_count: 5
+min_days: 2
+max_new_per_week: 5
+max_templates: 10000
+# checkout은 읽기 전용 소스 사본의 경로다. 저장소의 파일에는 적지 않고 --checkout으로 준다.
+sources:
+  - {service: demo-shop, repo: bot-loop/ops-board, checkout: ""}

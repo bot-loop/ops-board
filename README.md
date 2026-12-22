@@ -29,10 +29,10 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`, `log-errors`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
-| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트, 음소거 제안만 있음 |
+| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트, 음소거 제안, 로그 오류만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
 | `alert/` | 알림 지문, 발생, 내보낸 기록, 투표, 음소거 기록의 SQLite 저장 | 있음 |
 | `card/` | 알림 하나의 초동 카드(증거 다섯 항목) | 있음 |
@@ -44,6 +44,7 @@
 | `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
 | `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
 | `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 있음 |
+| `logs/` | 운영 로그 오류의 템플릿, 알림 없이 난 것 고르기, 코드 대조 | 있음 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
 | `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | 있음 |
@@ -314,9 +315,48 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 - 저장소와 경로는 `rules/cache-owners.yaml`에서 `(service, key_prefix)`가 같은 줄을 씀. 없으면 `null`. 사람이 PR로 고침
 - 계약은 `docs/design/v0.1.md`의 #6 절
 
+## 운영 로그의 조용한 오류
+
+알림이 울리지 않은 오류를 닫힌 ISO 주(규칙 시간대) 단위로 후보로 만듦. 계약은 `docs/design/v0.2.md`의 #22 절.
+
+```sh
+go run ./cmd/opsboard log-errors --week 2026-W51 --logs out/logs --rules rules/logs.yaml \
+  --state-db out/candidates.db --alerts-db out/alerts.db --checkout demo-shop=<소스 사본> \
+  --bot-version dev --trigger human --data-scope internal
+```
+
+- 입력: `--logs` 디렉터리의 `*.jsonl`. 한 줄이 `ExportLogsServiceRequest` JSON 하나
+- 오류: `severityNumber` 17 이상. 번호가 없으면 `severityText`가 `ERROR`, `FATAL`
+- 고르기: `min_count`, `min_days`를 채우고, 오류가 난 시간 가운데 같은 서비스의 알림이 없던 시간이 있는 것. 수가 많은 순
+- 상한: 새로 만들거나 되돌아오는 로그 후보는 주에 `max_new_per_week`(최대 5)개. 다시 실행해도 늘지 않음
+- `candidates`에는 이번 실행에서 새로 만들었거나 되돌아온 것만 있음. 다시 실행하면 `known`으로 셈. 저장된 후보는 `state list`로 봄
+- `open`, `issued`, `suppressed` 후보는 다시 만들지 않음. 거절 기한이 지났거나, 닫은 뒤 다음 주에 다시 보이면 되돌아온 후보
+- 티켓은 만들지 않음. 후보를 사람이 고름
+- 종료 코드: 그 주의 로그 줄이 0이면 3(상태를 바꾸지 않음), 깨진 줄이나 `resourceSpans` 줄이 있으면 1, 마지막으로 판정한 주보다 이른 주와 `--data-scope customer`는 2
+- 템플릿은 첫 줄에서 따옴표 안, `@` 토막, UUID, 긴 16진수, 숫자를 `*`로 바꾼 것. 자유 문장의 이름이나 주소는 남을 수 있음
+- 코드 대조: 템플릿의 가장 긴 조각(12바이트 이상)을 `--checkout`에서 찾음. 결과에는 저장소 이름, 상대 경로, 줄 번호만 넣음
+
+Collector의 로그 파일 설정 예. `opsboard`는 이 파일이 있는 디렉터리를 `--logs`로 읽음.
+
+```yaml
+exporters:
+  file/logs:
+    path: /data/logs/logs.jsonl
+    rotation:
+      max_megabytes: 50
+      max_backups: 20
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [file/logs]
+```
+
+- 회전으로 지워지기 전에 한 주 분량이 남도록 `max_megabytes`, `max_backups`를 정해야 함
+
 ## 실행 기록
 
-`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `log-errors`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
 - 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`). span을 못 남기면 결과를 내지 않고 종료 코드 4
@@ -329,21 +369,22 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`. 다시 실행해도 같은 값 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`, `log-errors:<ISO 주>`. 다시 실행해도 같은 값 |
 | `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5, `propose mute`가 파라미터를 거부한 종료 코드 1 포함) |
-| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
+| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`, `rules/logs.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute` |
+| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `log-errors` |
 | `bot.proposed_action` | `propose mute`가 제안을 냈을 때만. 액션, `alert:<지문>`, 규칙 id·버전·지문 |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
 
 ## 후보 상태
 
-- 지문: 규칙 id, 서비스, 메서드, 라우트의 SHA-256. 규칙의 문턱값을 고쳐도 같은 후보
+- 지문: 느린 엔드포인트는 규칙 id, 서비스, 메서드, 라우트, 로그 오류는 규칙 id, 서비스, scope, 템플릿의 SHA-256. 규칙의 문턱값을 고쳐도 같은 후보
+- `state list` 출력은 `ops-board.candidate_list.v2`. `kind`가 `slow_endpoint`면 `endpoint_id`, `level_ms`, `slow_days`, `log_error`면 `service`, `scope`, `template`, `log_count`, `log_days`, `code`
 
 | 상태 | 뜻 | 바꾸는 쪽 |
 |---|---|---|
@@ -426,4 +467,8 @@ go test -race ./...
 - 실제 Alertmanager에 붙여 `burn --alertmanager`를 실행해 보지는 않음. 응답 형식은 v0.35.1 openapi 기준
 - `rules/mute.yaml`의 `duration`, `cooldown`은 가정값. 실제 투표와 운영 알림으로는 확인하지 않음
 - 제안의 제출, 승인, 실행과 Score 전송은 확인하지 못함
+- `log-errors`: 고정 로그와 합성 알림으로 심은 오류, 두 번 실행, 6번째 후보, 거절·되돌아옴, v1 후보 파일 올리기를 `go test -race`로 확인함
+- Collector 0.167.0의 file exporter에 OTLP 로그 5건을 보내 만든 파일에 `log-errors`를 두 번 실행해 후보 1건 뒤 0건을 확인함. 실제 운영 로그의 후보 품질은 확인하지 못함
+- 같은 로그 줄이 두 파일에 있으면 두 번 셈. 로그 `trace_id`로 근거를 붙이지 않음. 문장을 실행 중에 만드는 코드는 `not_found`
+- `rules/logs.yaml`의 `max_new_per_week` 밖의 값은 가정값
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

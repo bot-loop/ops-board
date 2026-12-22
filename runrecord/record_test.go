@@ -233,3 +233,19 @@ func TestSpanProposeMute(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSpanLogErrorsCounts(t *testing.T) {
+	counts := map[string]int64{}
+	for _, k := range []string{"records", "errors", "templates", "alerted", "known", "new", "returned", "over_limit", "unparsed"} {
+		counts[k] = 1
+	}
+	r := Run{BotVersion: "v", Trigger: "schedule", DataScope: "internal", Command: "log-errors", TaskKey: "log-errors:2026-W51",
+		Status: "success", RuleID: "silent-error", RuleVersion: "v", Counts: counts}
+	if s, err := Span(r); err != nil || s["bot.ops_board.over_limit"] != int64(1) {
+		t.Fatal(s, err)
+	}
+	delete(counts, "unparsed")
+	if _, err := Span(r); err == nil {
+		t.Fatal("unparsed 없이 통과")
+	}
+}

@@ -72,6 +72,35 @@ func TestOpenLeavesForeignFileUnchanged(t *testing.T) {
 	}
 }
 
+func TestOpenUpgradesV1Candidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sqlitedb.Open(t.Context(), path, []string{schemaSQL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := strings.Repeat("a", 64)
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO candidate VALUES (?, 'a', 'GET', '/x', 'slow-p50', 'suppressed',
+		400, 3, '2026-12-01', '2026-12-18', 1, '2026-12-10', NULL, 'kim', '배치', '2027-01-01', 'issue:1', 7)`, fp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO candidate_event (fingerprint, at, to_state, cause)
+		VALUES (?, 7, 'suppressed', 'human')`, fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openAt(t, path)
+	want := Record{Fingerprint: fp, Kind: KindSlow, Key: sketch.Key{Service: "a", Method: "GET", Route: "/x"}, RuleID: "slow-p50",
+		State: StateSuppressed, LevelMS: 400, SlowDays: 3, FirstSeenOn: "2026-12-01", LastSeenOn: "2026-12-18", ReturnCount: 1,
+		ReturnedOn: "2026-12-10", SuppressedBy: "kim", SuppressReason: "배치", SuppressedUntil: "2027-01-01", IssueRef: "issue:1",
+		ChangedAt: time.Unix(7, 0).UTC()}
+	if r := only(t, s); r != want {
+		t.Fatalf("r = %+v", r)
+	}
+	wantCauses(t, s, causeHuman)
+}
+
 func TestSuppressedIsNotOpen(t *testing.T) {
 	s, _ := opened(t)
 	suppress(t, s, "2027-03-31")

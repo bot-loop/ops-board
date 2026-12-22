@@ -29,3 +29,10 @@ func TestMask(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskTextDoesNotCut(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	if got := MaskText(long + " u@example.com 12345"); got != long+" * *" {
+		t.Errorf("MaskText = %q", got)
+	}
+}

@@ -19,6 +19,19 @@ var (
 
 // Mask는 span 이름과 대상에서 제어 문자와 ID 모양의 값을 지우고 200바이트에서 자른다.
 func Mask(s string) string {
+	s = MaskText(s)
+	if len(s) <= maxNameBytes {
+		return s
+	}
+	cut := maxNameBytes
+	for !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// MaskText는 Mask에서 자르기를 뺀 것이다. '@'를 품은 토막, UUID, 긴 16진수, 4자리 이상 숫자, 제어 문자를 지운다.
+func MaskText(s string) string {
 	// 잘못된 UTF-8은 range에서 utf8.RuneError로 읽힌다.
 	s = strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || unicode.IsControl(r) {
@@ -34,13 +47,5 @@ func Mask(s string) string {
 		}
 		return run
 	})
-	s = digits.ReplaceAllString(s, "*")
-	if len(s) <= maxNameBytes {
-		return s
-	}
-	cut := maxNameBytes
-	for !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return digits.ReplaceAllString(s, "*")
 }

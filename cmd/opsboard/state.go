@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bot-loop/ops-board/candidate"
+	"github.com/bot-loop/ops-board/logs"
 	"github.com/bot-loop/ops-board/rules"
 )
 
-const candidateListSchema = "ops-board.candidate_list.v1"
+const candidateListSchema = "ops-board.candidate_list.v2"
 
 type stateOptions struct {
 	stateDB, state, fingerprint, by, reason, ref, until, out string
@@ -26,22 +29,61 @@ type stateOutput struct {
 }
 
 type outputState struct {
-	Fingerprint     string          `json:"fingerprint"`
-	ID              string          `json:"endpoint_id"`
-	RuleID          string          `json:"rule_id"`
-	State           candidate.State `json:"state"`
-	LevelMS         float64         `json:"level_ms"`
-	SlowDays        int             `json:"slow_days"`
-	FirstSeenOn     string          `json:"first_seen_on"`
-	LastSeenOn      string          `json:"last_seen_on"`
-	ReturnCount     int             `json:"return_count"`
-	ReturnedOn      string          `json:"returned_on,omitempty"`
-	ResolvedOn      string          `json:"resolved_on,omitempty"`
-	SuppressedBy    string          `json:"suppressed_by,omitempty"`
-	SuppressReason  string          `json:"suppress_reason,omitempty"`
-	SuppressedUntil string          `json:"suppressed_until,omitempty"`
-	IssueRef        string          `json:"issue_ref,omitempty"`
-	ChangedAt       string          `json:"changed_at"`
+	Fingerprint string          `json:"fingerprint"`
+	Kind        candidate.Kind  `json:"kind"`
+	RuleID      string          `json:"rule_id"`
+	State       candidate.State `json:"state"`
+	// 늘 느린 엔드포인트에만
+	ID       string   `json:"endpoint_id,omitempty"`
+	LevelMS  *float64 `json:"level_ms,omitempty"`
+	SlowDays *int     `json:"slow_days,omitempty"`
+	// 로그 오류에만. scope는 이름이 없으면 빈 문자열이다
+	Service  string         `json:"service,omitempty"`
+	Scope    *string        `json:"scope,omitempty"`
+	Template string         `json:"template,omitempty"`
+	LogCount int            `json:"log_count,omitempty"`
+	LogDays  int            `json:"log_days,omitempty"`
+	Code     *logs.Location `json:"code,omitempty"` // 위치를 찾은 것만
+
+	FirstSeenOn     string `json:"first_seen_on"`
+	LastSeenOn      string `json:"last_seen_on"`
+	ReturnCount     int    `json:"return_count"`
+	ReturnedOn      string `json:"returned_on,omitempty"`
+	ResolvedOn      string `json:"resolved_on,omitempty"`
+	SuppressedBy    string `json:"suppressed_by,omitempty"`
+	SuppressReason  string `json:"suppress_reason,omitempty"`
+	SuppressedUntil string `json:"suppressed_until,omitempty"`
+	IssueRef        string `json:"issue_ref,omitempty"`
+	ChangedAt       string `json:"changed_at"`
+}
+
+// listed는 저장한 후보를 종류에 맞는 칸만 채워 낸다.
+func listed(r candidate.Record) (outputState, error) {
+	out := outputState{
+		Fingerprint: r.Fingerprint, Kind: r.Kind, RuleID: r.RuleID, State: r.State,
+		FirstSeenOn: r.FirstSeenOn, LastSeenOn: r.LastSeenOn,
+		ReturnCount: r.ReturnCount, ReturnedOn: r.ReturnedOn, ResolvedOn: r.ResolvedOn,
+		SuppressedBy: r.SuppressedBy, SuppressReason: r.SuppressReason, SuppressedUntil: r.SuppressedUntil,
+		IssueRef: r.IssueRef, ChangedAt: stamp(r.ChangedAt),
+	}
+	if r.Kind != candidate.KindLogError {
+		out.ID, out.LevelMS, out.SlowDays = rules.EndpointID(r.Key), &r.LevelMS, &r.SlowDays
+		return out, nil
+	}
+	out.Service, out.Scope, out.Template = r.Service, &r.Scope, r.Template
+	out.LogCount, out.LogDays = r.LogCount, r.LogDays
+	if r.CodeRef != "" {
+		i := strings.LastIndex(r.CodeRef, ":")
+		if i < 0 {
+			return out, fmt.Errorf("코드 위치 형식: 지문 %s", r.Fingerprint)
+		}
+		line, err := strconv.Atoi(r.CodeRef[i+1:])
+		if err != nil {
+			return out, fmt.Errorf("코드 위치의 줄 번호: %w", err)
+		}
+		out.Code = &logs.Location{Status: logs.CodeFound, Repo: r.CodeRepo, Path: r.CodeRef[:i], Line: line}
+	}
+	return out, nil
 }
 
 // stateFlags는 하위 명령마다 필수인 인자다. --state-db는 모두에 필수다.
@@ -141,13 +183,11 @@ func runState(ctx context.Context, command string, o stateOptions, e env) (err e
 		if command != "list" && r.Fingerprint != o.fingerprint {
 			continue
 		}
-		out.Candidates = append(out.Candidates, outputState{
-			Fingerprint: r.Fingerprint, ID: rules.EndpointID(r.Key), RuleID: r.RuleID, State: r.State,
-			LevelMS: r.LevelMS, SlowDays: r.SlowDays, FirstSeenOn: r.FirstSeenOn, LastSeenOn: r.LastSeenOn,
-			ReturnCount: r.ReturnCount, ReturnedOn: r.ReturnedOn, ResolvedOn: r.ResolvedOn,
-			SuppressedBy: r.SuppressedBy, SuppressReason: r.SuppressReason, SuppressedUntil: r.SuppressedUntil,
-			IssueRef: r.IssueRef, ChangedAt: stamp(r.ChangedAt),
-		})
+		item, err := listed(r)
+		if err != nil {
+			return err
+		}
+		out.Candidates = append(out.Candidates, item)
 	}
 	return emit(o.out, out, e.Stdout)
 }
