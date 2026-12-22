@@ -18,12 +18,17 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed schema_v2.sql
+var schemaV2SQL string
+
 const (
 	maxNameBytes     = 200 // --by, --ref
 	maxReasonBytes   = 500
 	maxSuppressDays  = 180
 	causeHuman       = "human"
-	candidateColumns = `fingerprint, service, method, route, rule_id, state, level_ms, slow_days,
+	candidateColumns = `fingerprint, CASE kind WHEN 'slow_endpoint' THEN '' ELSE kind END, service, COALESCE(method, ''), COALESCE(route, ''), COALESCE(scope, ''),
+		COALESCE(template, ''), rule_id, state, COALESCE(level_ms, 0), COALESCE(slow_days, 0),
+		COALESCE(log_count, 0), COALESCE(log_days, 0), COALESCE(code_repo, ''), COALESCE(code_ref, ''),
 		first_seen_on, last_seen_on, return_count, COALESCE(returned_on, ''), COALESCE(resolved_on, ''),
 		COALESCE(suppressed_by, ''), COALESCE(suppress_reason, ''), COALESCE(suppressed_until, ''),
 		COALESCE(issue_ref, ''), changed_at`
@@ -39,14 +44,37 @@ const (
 	StateResolved   State = "resolved"   // 규칙을 만족하지 않게 됨
 )
 
-// Record는 저장한 후보 하나다.
+// Kind는 후보의 종류다. 늘 느린 엔드포인트가 zero 값이라 Apply가 만드는 Record는 종류를 적지 않는다.
+// 저장소와 JSON의 이름은 slow_endpoint, log_error다.
+type Kind string
+
+const (
+	KindSlow     Kind = ""
+	KindLogError Kind = "log_error"
+
+	slowName = "slow_endpoint"
+)
+
+// MarshalText는 encoding.TextMarshaler를 만족한다.
+func (k Kind) MarshalText() ([]byte, error) {
+	if k == KindSlow {
+		return []byte(slowName), nil
+	}
+	return []byte(k), nil
+}
+
+// Record는 저장한 후보 하나다. 로그 후보는 Key의 Method와 Route가 빌 수 있다.
 type Record struct {
 	Fingerprint string
+	Kind        Kind
 	sketch.Key
 	RuleID                                        string
 	State                                         State
 	LevelMS                                       float64
 	SlowDays                                      int
+	Scope, Template                               string // 로그 후보에만
+	LogCount, LogDays                             int    // 로그 후보에만
+	CodeRepo, CodeRef                             string // 코드 위치를 찾은 로그 후보에만
 	FirstSeenOn, LastSeenOn                       string
 	ReturnCount                                   int
 	ReturnedOn, ResolvedOn                        string // 없으면 빈 문자열
@@ -67,7 +95,7 @@ type Store struct{ db *sql.DB }
 
 // Open은 파일이 없으면 만든다. 후보 저장소가 아닌 파일은 고치지 않고 sqlitedb.ErrSchema를 돌려준다.
 func Open(ctx context.Context, path string) (*Store, error) {
-	db, err := sqlitedb.Open(ctx, path, []string{schemaSQL}, checkTables)
+	db, err := sqlitedb.Open(ctx, path, []string{schemaSQL, schemaV2SQL}, checkTables)
 	if err != nil {
 		return nil, fmt.Errorf("candidate: 저장소 열기: %w", err)
 	}
@@ -110,10 +138,10 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// query는 where에 맞는 후보를 서비스, 메서드, 라우트, 규칙 순서로 읽는다.
+// query는 where에 맞는 후보를 서비스, 메서드, 라우트, 규칙, 지문 순서로 읽는다.
 func query(ctx context.Context, q querier, where string, args ...any) ([]Record, error) {
 	rows, err := q.QueryContext(ctx, "SELECT "+candidateColumns+" FROM candidate "+where+
-		" ORDER BY service, method, route, rule_id", args...)
+		" ORDER BY service, method, route, rule_id, fingerprint", args...)
 	if err != nil {
 		return nil, fmt.Errorf("candidate: 후보 읽기: %w", err)
 	}
@@ -122,7 +150,8 @@ func query(ctx context.Context, q querier, where string, args ...any) ([]Record,
 	for rows.Next() {
 		var r Record
 		var changed int64
-		if err := rows.Scan(&r.Fingerprint, &r.Service, &r.Method, &r.Route, &r.RuleID, &r.State, &r.LevelMS, &r.SlowDays,
+		if err := rows.Scan(&r.Fingerprint, &r.Kind, &r.Service, &r.Method, &r.Route, &r.Scope, &r.Template, &r.RuleID,
+			&r.State, &r.LevelMS, &r.SlowDays, &r.LogCount, &r.LogDays, &r.CodeRepo, &r.CodeRef,
 			&r.FirstSeenOn, &r.LastSeenOn, &r.ReturnCount, &r.ReturnedOn, &r.ResolvedOn,
 			&r.SuppressedBy, &r.SuppressReason, &r.SuppressedUntil, &r.IssueRef, &changed); err != nil {
 			return nil, fmt.Errorf("candidate: 후보 읽기: %w", err)
@@ -136,28 +165,48 @@ func query(ctx context.Context, q querier, where string, args ...any) ([]Record,
 	return out, nil
 }
 
+// values는 종류에 딸린 칸이다. 그 종류가 쓰지 않는 칸은 NULL이다.
+type values struct{ scope, template, levelMS, slowDays, logCount, logDays any }
+
+func (r Record) values() values {
+	if r.Kind == KindLogError {
+		// scope는 이름이 없어도 NULL이 아니라 빈 문자열이다.
+		return values{scope: r.Scope, template: r.Template, logCount: r.LogCount, logDays: r.LogDays}
+	}
+	return values{levelMS: r.LevelMS, slowDays: r.SlowDays}
+}
+
 func insert(ctx context.Context, tx *sql.Tx, r Record) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO candidate (fingerprint, service, method, route, rule_id, state, level_ms,
-		slow_days, first_seen_on, last_seen_on, return_count, returned_on, resolved_on, suppressed_by, suppress_reason,
-		suppressed_until, issue_ref, changed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)`,
-		r.Fingerprint, r.Service, r.Method, r.Route, r.RuleID, r.State, r.LevelMS,
-		r.SlowDays, r.FirstSeenOn, r.LastSeenOn, r.ReturnCount, r.ReturnedOn, r.ResolvedOn, r.SuppressedBy, r.SuppressReason,
-		r.SuppressedUntil, r.IssueRef, r.ChangedAt.Unix()); err != nil {
+	kind, err := r.Kind.MarshalText()
+	if err != nil {
+		return fmt.Errorf("candidate: 후보 종류: %w", err)
+	}
+	v := r.values()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO candidate (fingerprint, kind, service, method, route, scope, template,
+		rule_id, state, level_ms, slow_days, log_count, log_days, code_repo, code_ref, first_seen_on, last_seen_on,
+		return_count, returned_on, resolved_on, suppressed_by, suppress_reason, suppressed_until, issue_ref, changed_at)
+		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?,
+		NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)`,
+		r.Fingerprint, string(kind), r.Service, r.Method, r.Route, v.scope, v.template, r.RuleID, r.State, v.levelMS, v.slowDays,
+		v.logCount, v.logDays, r.CodeRepo, r.CodeRef, r.FirstSeenOn, r.LastSeenOn, r.ReturnCount, r.ReturnedOn,
+		r.ResolvedOn, r.SuppressedBy, r.SuppressReason, r.SuppressedUntil, r.IssueRef, r.ChangedAt.Unix()); err != nil {
 		return fmt.Errorf("candidate: 후보 저장: %w", err)
 	}
 	return nil
 }
 
-// save는 있던 후보의 바뀔 수 있는 칸을 쓴다.
+// save는 있던 후보의 바뀔 수 있는 칸을 쓴다. r은 query가 읽은 것이거나 insert에 넣은 것이다.
 func save(ctx context.Context, tx *sql.Tx, r Record) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE candidate SET state = ?, level_ms = ?, slow_days = ?, last_seen_on = ?,
-		return_count = ?, returned_on = NULLIF(?, ''), resolved_on = NULLIF(?, ''), suppressed_by = NULLIF(?, ''),
-		suppress_reason = NULLIF(?, ''), suppressed_until = NULLIF(?, ''), issue_ref = NULLIF(?, ''), changed_at = ?
+	v := r.values()
+	if _, err := tx.ExecContext(ctx, `UPDATE candidate SET state = ?, method = NULLIF(?, ''), route = NULLIF(?, ''),
+		level_ms = ?, slow_days = ?, log_count = ?, log_days = ?, code_repo = NULLIF(?, ''), code_ref = NULLIF(?, ''),
+		last_seen_on = ?, return_count = ?, returned_on = NULLIF(?, ''), resolved_on = NULLIF(?, ''),
+		suppressed_by = NULLIF(?, ''), suppress_reason = NULLIF(?, ''), suppressed_until = NULLIF(?, ''),
+		issue_ref = NULLIF(?, ''), changed_at = ?
 		WHERE fingerprint = ?`,
-		r.State, r.LevelMS, r.SlowDays, r.LastSeenOn,
-		r.ReturnCount, r.ReturnedOn, r.ResolvedOn, r.SuppressedBy,
-		r.SuppressReason, r.SuppressedUntil, r.IssueRef, r.ChangedAt.Unix(), r.Fingerprint); err != nil {
+		r.State, r.Method, r.Route, v.levelMS, v.slowDays, v.logCount, v.logDays, r.CodeRepo, r.CodeRef,
+		r.LastSeenOn, r.ReturnCount, r.ReturnedOn, r.ResolvedOn,
+		r.SuppressedBy, r.SuppressReason, r.SuppressedUntil, r.IssueRef, r.ChangedAt.Unix(), r.Fingerprint); err != nil {
 		return fmt.Errorf("candidate: 후보 갱신: %w", err)
 	}
 	return nil

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bot-loop/ops-board/candidate"
 )
 
 type listJSON struct {
@@ -145,5 +147,58 @@ func TestStateExitCodes(t *testing.T) {
 	}
 	if got := stateRun(t, "list", "--state-db", on); got.Candidates[0].State != "open" {
 		t.Errorf("%+v", got)
+	}
+}
+
+// openCandidates는 저장한 후보를 모두 읽는다.
+func openCandidates(t *testing.T, path string) []candidate.Record {
+	t.Helper()
+	store, err := candidate.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	records, err := store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+func TestStateListShowsBothKinds(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	candidatesRun(t, db, "2026-12-21")
+	store, err := candidate.Open(t.Context(), stateDB(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.ApplyLogErrors(t.Context(), "silent-error", "v", "2026-12-14", 5, []candidate.LogError{
+		{Fingerprint: strings.Repeat("f", 64), Service: "z", Template: "boom", Count: 6, Days: 2}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := runAt(t, now, "state", "list", "--state-db", stateDB(db))
+	var out struct{ Candidates []map[string]any }
+	if err := json.Unmarshal([]byte(got.stdout), &out); err != nil || len(out.Candidates) != 2 {
+		t.Fatal(got, err)
+	}
+	for _, c := range out.Candidates {
+		slow := c["kind"] == "slow_endpoint"
+		for key, onSlow := range map[string]bool{"endpoint_id": true, "level_ms": true, "slow_days": true, "service": false,
+			"scope": false, "template": false, "log_count": false, "log_days": false} {
+			if _, ok := c[key]; ok != (slow == onSlow) {
+				t.Errorf("%v: %s 있음 = %v", c["kind"], key, ok)
+			}
+		}
+		if _, ok := c["code"]; ok || !slow && c["kind"] != "log_error" {
+			t.Errorf("%v", c)
+		}
 	}
 }
