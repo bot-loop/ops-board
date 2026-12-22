@@ -355,7 +355,7 @@ go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --da
 - `--state-db`는 후보 상태 파일. 없으면 만듦. `--db`와 다른 파일이어야 함
 - `candidates`에는 규칙을 만족한 `open` 후보만 남음. `fingerprint`, `state`, `new`, `returned`, `return_count`가 붙음
 - `--known`은 이미 이슈가 있는 엔드포인트 목록(`ops-board.known_issues.v1`). 걸린 후보는 `issued`가 됨
-- `issued`, `suppressed` 후보는 `excluded`에 `reason`과 함께 남음
+- `issued`, `suppressed` 후보는 `excluded`에 `reason`과 함께 남음. 사람이 닫은 후보를 같은 판정 날짜로 다시 실행하면 `reason`이 `resolved`
 - 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류나 마지막 판정보다 이른 날짜, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄), 4 실행 기록이나 결과를 저장하지 못함. `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
 - 판정 규칙과 출력 형식은 `docs/design/v0.1.md`의 #3 절
 
@@ -554,7 +554,7 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 | `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `propose-issue`, `propose-block`, `log-errors`, `report`, `block-report` |
 | `bot.proposed_action` | `propose`가 제안을 냈을 때만. 액션, 대상(`mute`는 `alert:<지문>`, `issue`는 저장소나 프로젝트, `block`은 차단 대상 대역), 규칙 id·버전·지문 |
 | `bot.on_behalf_of` | `propose issue`의 `--by` |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `propose-issue`: `proposed`. `propose-block`: `records`, `dropped`, `clients`, `targets`, `excluded`, `over_limit`, `cooling_down`, `waiting`, `proposed`, `rejected`, `notices`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `report`: `new`, `returned`, `converted`, `deltas`, `pending`, `notices`, `scores`. `block-report`: `proposed`, `missing`, `approved`, `unapproved`, `apply_failed`, `readback_failed`, `readback_unknown`, `wrong_blocks`, `overdue`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `resolved`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `propose-issue`: `proposed`. `propose-block`: `records`, `dropped`, `clients`, `targets`, `excluded`, `over_limit`, `cooling_down`, `waiting`, `proposed`, `rejected`, `notices`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `report`: `new`, `returned`, `converted`, `deltas`, `pending`, `notices`, `scores`. `block-report`: `proposed`, `missing`, `approved`, `unapproved`, `apply_failed`, `readback_failed`, `readback_unknown`, `wrong_blocks`, `overdue`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -572,6 +572,8 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 | `resolved` | 규칙을 만족하지 않게 됨 | 규칙 판정, `resolve` |
 
 - `resolved` 후보가 다시 규칙을 만족하면 `open`이 되고 `return_count`가 1 늘어남
+- 같은 판정 날짜를 다시 실행해 결과가 뒤집히면 되돌아옴으로 세지 않고 뒤집기 전 상태(`open`, `issued`)로 복구함
+- 사람이 `resolve`한 후보의 `resolved_on`은 실행 날짜가 아니라 그때까지 마지막으로 판정한 날짜. 그 날짜를 다시 실행해도 `resolved`로 남고, 다음 날짜의 판정부터 되돌아옴
 - 자료가 부족해 판정하지 못한 날은 상태를 바꾸지 않음
 - 거절 기한이 지나면 다음 판정에서 `open`으로 돌아옴
 

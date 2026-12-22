@@ -213,7 +213,7 @@ func judgeCandidates(ctx context.Context, o candidatesOptions, p candidatesPlan,
 // summarizeCandidates는 실행 기록에 남길 수와 지문이다. 서비스와 라우트 이름은 넣지 않는다.
 func summarizeCandidates(out candidatesOutput) (map[string]int64, []string) {
 	counts := map[string]int64{
-		"candidates": int64(len(out.Candidates)), "new": 0, "returned": 0, "suppressed": 0, "issued": 0,
+		"candidates": int64(len(out.Candidates)), "new": 0, "returned": 0, "suppressed": 0, "issued": 0, "resolved": 0,
 		"undecided": int64(out.Undecided), "stopped": int64(len(out.Stopped)), "evidence_missing": 0,
 	}
 	var fingerprints []string
@@ -232,7 +232,7 @@ func summarizeCandidates(out candidatesOutput) (map[string]int64, []string) {
 		}
 	}
 	for _, x := range out.Excluded {
-		counts[x.Reason]++ // suppressed 또는 issued
+		counts[x.Reason]++ // suppressed, issued, resolved
 	}
 	return counts, fingerprints
 }

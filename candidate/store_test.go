@@ -234,7 +234,7 @@ func TestResolveRecordsDateAndHistory(t *testing.T) {
 	if err := s.Resolve(t.Context(), fp, "kim", "고침", later); err != nil {
 		t.Fatal(err)
 	}
-	if r := only(t, s); r.ResolvedOn != "2026-12-24" || !r.ChangedAt.Equal(later) {
+	if r := only(t, s); r.ResolvedOn != d1 || !r.ChangedAt.Equal(later) {
 		t.Fatalf("r = %+v", r)
 	}
 	var from, to, actor, detail string

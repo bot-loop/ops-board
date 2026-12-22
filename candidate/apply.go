@@ -62,7 +62,13 @@ func (s *Store) Apply(ctx context.Context, e Evaluation, now time.Time) ([]Recor
 			if v.Verdict == rules.Satisfied {
 				r.LevelMS, r.SlowDays, r.LastSeenOn = v.LevelMS, v.SlowDays, date
 			}
-			events := step(&r, v.Verdict, date, e.Known, now)
+			var dropped State
+			if r.State == StateResolved && r.ResolvedOn == date {
+				if dropped, err = droppedFrom(ctx, tx, fp); err != nil {
+					return err
+				}
+			}
+			events := step(&r, v.Verdict, date, dropped, e.Known, now)
 			write := save
 			if !ok {
 				write = insert
@@ -77,7 +83,7 @@ func (s *Store) Apply(ctx context.Context, e Evaluation, now time.Time) ([]Recor
 		}
 		// 남은 것은 기간 안에 자료가 없는 후보다. 거절 만료와 known만 반영된다.
 		for _, r := range stored {
-			events := step(&r, rules.Undecided, date, e.Known, now)
+			events := step(&r, rules.Undecided, date, "", e.Known, now)
 			if err := save(ctx, tx, r); err != nil {
 				return err
 			}
@@ -101,7 +107,8 @@ func (s *Store) Apply(ctx context.Context, e Evaluation, now time.Time) ([]Recor
 
 // step은 후보 하나에 판정 하나를 반영하고 상태를 바꾼 만큼의 이력을 돌려준다.
 // 상태가 빈 값이면 규칙을 처음 만족한 후보다.
-func step(r *Record, verdict rules.Verdict, date string, known *rules.Known, now time.Time) []event {
+// dropped는 이 날짜의 판정이 닫기 전의 상태다. 규칙이 닫은 후보가 아니면 빈 값이다.
+func step(r *Record, verdict rules.Verdict, date string, dropped State, known *rules.Known, now time.Time) []event {
 	var events []event
 	move := func(to State, cause, detail string) {
 		events = append(events, event{record: r.Fingerprint, date: date, from: r.State, to: to, cause: cause, detail: detail})
@@ -123,18 +130,14 @@ func step(r *Record, verdict rules.Verdict, date string, known *rules.Known, now
 	case verdict == rules.NotSatisfied && (r.State == StateOpen || r.State == StateIssued):
 		r.ResolvedOn = date
 		move(StateResolved, causeNotSatisfied, "")
-	case verdict == rules.Satisfied && r.State == StateResolved:
-		sameDate := r.ResolvedOn == date
+	// 같은 날짜를 다시 판정해 뒤집힌 것은 되돌아옴으로 세지 않고 뒤집기 전 상태로 복구한다.
+	case verdict == rules.Satisfied && dropped != "":
 		r.ResolvedOn = ""
-		switch {
-		case !sameDate:
-			comeBack(causeReturned, "")
-		// 같은 날짜를 다시 판정해 뒤집힌 것은 되돌아옴으로 세지 않는다.
-		case r.IssueRef != "":
-			move(StateIssued, causeReevaluated, "")
-		default:
-			move(StateOpen, causeReevaluated, "")
-		}
+		move(dropped, causeReevaluated, "")
+	// 사람이 닫은 후보는 닫을 때까지 판정한 날짜(resolved_on)를 다시 실행해도 그대로다.
+	case verdict == rules.Satisfied && r.State == StateResolved && date > r.ResolvedOn:
+		r.ResolvedOn = ""
+		comeBack(causeReturned, "")
 	}
 
 	if known == nil {
@@ -150,4 +153,18 @@ func step(r *Record, verdict rules.Verdict, date string, known *rules.Known, now
 		comeBack(causeIssueClosed, r.IssueRef)
 	}
 	return events
+}
+
+// droppedFrom은 닫힌 후보의 마지막 이력이 규칙 판정이면 닫기 전 상태를, 사람의 결정이면 빈 값을 돌려준다.
+func droppedFrom(ctx context.Context, tx *sql.Tx, fp string) (State, error) {
+	var from State
+	var cause string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(from_state, ''), cause FROM candidate_event
+		WHERE fingerprint = ? ORDER BY id DESC LIMIT 1`, fp).Scan(&from, &cause); err != nil {
+		return "", fmt.Errorf("candidate: 마지막 이력 읽기: %w", err)
+	}
+	if cause != causeNotSatisfied {
+		return "", nil
+	}
+	return from, nil
 }
