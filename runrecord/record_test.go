@@ -208,3 +208,28 @@ func TestSpanCard(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSpanProposeMute(t *testing.T) {
+	r := valid()
+	r.Command, r.TaskKey = "propose-mute", "propose-mute:t"
+	r.Counts = map[string]int64{"alerts": 2, "eligible": 1, "proposed": 1, "cooling_down": 0, "over_limit": 0, "rejected": 0}
+	r.Proposed = &record.ProposedAction{Action: "mute_alert", Target: "alert:f", Reason: "mute-noisy@v f"}
+	r.OnBehalfOf = "person:a"
+	s, err := Span(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s["bot.proposed_action"] != `{"action":"mute_alert","target":"alert:f","reason":"mute-noisy@v f"}` ||
+		s["bot.on_behalf_of"] != "person:a" || s["bot.ops_board.proposed"] != int64(1) {
+		t.Errorf("%v", s)
+	}
+	r.Proposed.Reason = ""
+	if _, err := Span(r); err == nil {
+		t.Error("이유 없는 제안 통과")
+	}
+	r.Proposed, r.OnBehalfOf = nil, ""
+	delete(r.Counts, "rejected")
+	if _, err := Span(r); err == nil || !strings.Contains(err.Error(), "rejected") {
+		t.Fatal(err)
+	}
+}

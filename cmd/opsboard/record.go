@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 
+	"github.com/bot-loop/bot-record/record"
 	"github.com/bot-loop/ops-board/runrecord"
 )
 
@@ -34,6 +35,7 @@ type outcome struct {
 	body         []byte // 결과 JSON
 	counts       map[string]int64
 	fingerprints []string
+	proposed     *record.ProposedAction
 	after        func(context.Context) error // 결과를 쓴 뒤 실행. nil이면 없음
 }
 
@@ -47,7 +49,7 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 		_, _ = fmt.Fprintln(e.Stderr, err)
 	} else {
 		r.OutputRef = fmt.Sprintf("sha256:%x", sha256.Sum256(res.body))
-		r.Counts, r.Fingerprints = res.counts, res.fingerprints
+		r.Counts, r.Fingerprints, r.Proposed = res.counts, res.fingerprints, res.proposed
 	}
 
 	span, spanErr := runrecord.Span(r)
@@ -79,7 +81,8 @@ func executionStatus(code int, err, ctxErr error) string {
 	switch {
 	case err != nil && errors.Is(ctxErr, context.DeadlineExceeded):
 		return "timeout"
-	case err != nil, code == exitProblem:
+	// 오류 없이 exitFail인 것은 결과는 냈고 제안을 거부한 실행이다.
+	case err != nil, code == exitProblem, code == exitFail:
 		return "failure"
 	case code == exitUndecidable:
 		return "undecidable"

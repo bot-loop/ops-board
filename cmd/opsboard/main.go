@@ -19,9 +19,9 @@ const (
 )
 
 const usage = `사용법:
-  opsboard burn --prometheus <URL> --rules <파일> --alerts-db <파일> [--out <파일>] [--timeout 10m]
+  opsboard burn --prometheus <URL> --rules <파일> --alerts-db <파일> [--alertmanager <URL>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
-    (Prometheus 토큰은 환경 변수 OPSBOARD_PROMETHEUS_TOKEN)
+    (토큰은 환경 변수 OPSBOARD_PROMETHEUS_TOKEN, OPSBOARD_ALERTMANAGER_TOKEN)
   opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--tempo <URL>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
     (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
@@ -33,6 +33,10 @@ const usage = `사용법:
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard collect-check --db <파일> --rules <파일> --alerts-db <파일> [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
+  opsboard propose mute --alerts-db <파일> --rules <파일> --out-dir <디렉터리> [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope internal [--spans-out out/spans.jsonl]
+  opsboard vote --alerts-db <파일> --fingerprint <지문> --occurrence <번호> --by person:<id> --value <needed|not_needed>
+      [--scores-out out/scores.jsonl] [--out <파일>] [--timeout 10m]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
   opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
   opsboard state issued --state-db <파일> --fingerprint <지문> --by <누구> --ref <참조>
@@ -65,6 +69,10 @@ func run(ctx context.Context, args []string, e env) int {
 			return collect(ctx, args[1:], e)
 		case "collect-check":
 			return collectCheck(ctx, args[1:], e)
+		case "propose":
+			return propose(ctx, args[1:], e)
+		case "vote":
+			return vote(ctx, args[1:], e)
 		case "state":
 			return state(ctx, args[1:], e)
 		}

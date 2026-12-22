@@ -314,3 +314,18 @@ func TestRecordedAfter(t *testing.T) {
 	}
 	wantAttrs(t, oneSpan(t, spanFile), map[string]any{"bot.execution_status": "failure"})
 }
+
+func TestExecutionStatus(t *testing.T) {
+	for _, c := range []struct {
+		code int
+		err  error
+		want string
+	}{
+		{exitOK, nil, "success"}, {exitFail, nil, "failure"}, {exitFail, errors.New("x"), "failure"},
+		{exitProblem, nil, "failure"}, {exitUndecidable, nil, "undecidable"},
+	} {
+		if got := executionStatus(c.code, c.err, nil); got != c.want {
+			t.Errorf("%d %v: %s", c.code, c.err, got)
+		}
+	}
+}

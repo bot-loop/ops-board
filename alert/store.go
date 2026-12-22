@@ -16,12 +16,15 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed schema_v2.sql
+var schemaV2SQL string
+
 // Store는 알림 SQLite 파일 하나다.
 type Store struct{ db *sql.DB }
 
 // Open은 파일이 없으면 만든다.
 func Open(ctx context.Context, path string) (*Store, error) {
-	db, err := sqlitedb.Open(ctx, path, []string{schemaSQL}, nil)
+	db, err := sqlitedb.Open(ctx, path, []string{schemaSQL, schemaV2SQL}, nil)
 	switch {
 	case errors.Is(err, sqlitedb.ErrSchema):
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
@@ -114,10 +117,17 @@ func scanOccurrence(rows *sql.Rows, extra ...any) (Occurrence, error) {
 	return o, nil
 }
 
+// noticeKind는 발생 o를 지금 내보낼 때의 종류다. 같은 심각도로 음소거한 적이 있으면 mute_expired다.
+const noticeKind = `CASE
+	WHEN EXISTS (SELECT 1 FROM muted m WHERE m.fingerprint = o.fingerprint AND m.number = o.number AND m.severity = o.severity)
+		THEN '` + KindMuteExpired + `'
+	WHEN EXISTS (SELECT 1 FROM notice n WHERE n.fingerprint = o.fingerprint AND n.number = o.number)
+		THEN '` + KindEscalated + `'
+	ELSE '` + KindFired + `' END`
+
 // Due는 열린 발생 가운데 지금 심각도 이상으로 내보낸 기록이 없는 것이다.
 func (s *Store) Due(ctx context.Context, ruleID string) ([]Notice, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+occurrenceColumns+`,
-			EXISTS (SELECT 1 FROM notice n WHERE n.fingerprint = o.fingerprint AND n.number = o.number)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+occurrenceColumns+`, `+noticeKind+`
 		FROM occurrence o
 		WHERE o.rule_id = ? AND o.resolved_at IS NULL AND NOT EXISTS (
 			SELECT 1 FROM notice n WHERE n.fingerprint = o.fingerprint AND n.number = o.number
@@ -129,16 +139,12 @@ func (s *Store) Due(ctx context.Context, ruleID string) ([]Notice, error) {
 	defer func() { _ = rows.Close() }()
 	var out []Notice
 	for rows.Next() {
-		var notified bool
-		o, err := scanOccurrence(rows, &notified)
+		var kind string
+		o, err := scanOccurrence(rows, &kind)
 		if err != nil {
 			return nil, fmt.Errorf("alert: 내보낼 알림 읽기: %w", err)
 		}
-		n := Notice{ID: noticeID(o), Occurrence: o, Kind: KindFired}
-		if notified {
-			n.Kind = KindEscalated
-		}
-		out = append(out, n)
+		out = append(out, Notice{ID: noticeID(o), Occurrence: o, Kind: kind})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("alert: 내보낼 알림 읽기: %w", err)
@@ -173,18 +179,16 @@ func markNotified(ctx context.Context, tx *sql.Tx, id string, now int64) error {
 	if err != nil {
 		return fmt.Errorf("%w: %q", ErrBadNotice, id)
 	}
-	var notified bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM notice n WHERE n.fingerprint = o.fingerprint AND n.number = o.number)
-		FROM occurrence o WHERE o.fingerprint = ? AND o.number = ?`, parts[0], number).Scan(&notified)
+	// 지금 심각도가 아니라 id의 심각도로 종류를 정한다.
+	var kind string
+	err = tx.QueryRowContext(ctx, `SELECT `+noticeKind+`
+		FROM (SELECT fingerprint, number, ? AS severity FROM occurrence WHERE fingerprint = ? AND number = ?) o`,
+		parts[2], parts[0], number).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %q", ErrBadNotice, id)
 	}
 	if err != nil {
 		return fmt.Errorf("alert: 발생 읽기: %w", err)
-	}
-	kind := KindFired
-	if notified {
-		kind = KindEscalated
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO notice (fingerprint, number, severity, kind, notified_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, parts[0], number, parts[2], kind, now); err != nil {

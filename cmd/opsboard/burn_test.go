@@ -19,8 +19,9 @@ const burnRuleFile = "../../rules/burn.yaml"
 // fakePrometheus는 식에 따라 값을 내는 가짜 Prometheus다. 필드는 요청 사이에 바꾼다.
 type fakePrometheus struct {
 	total, good float64
-	goodGone    bool // good의 시계열이 없음
-	failOn      int  // 이 순번의 요청 하나만 500. 0이면 실패 없음
+	errored     float64 // 0이면 오류 시계열이 없음
+	goodGone    bool    // good의 시계열이 없음
+	failOn      int     // 이 순번의 요청 하나만 500. 0이면 실패 없음
 	requests    int
 	token       string
 }
@@ -37,6 +38,9 @@ func (f *fakePrometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(expr, "status_code="):
 		value = -1
+		if f.errored > 0 {
+			value = f.errored
+		}
 	case strings.Contains(expr, "duration_milliseconds_bucket"):
 		value = f.good
 		if f.goodGone {
@@ -253,5 +257,106 @@ func TestBurnUsage(t *testing.T) {
 	}
 	if _, err := os.Stat(d.alerts); !os.IsNotExist(err) {
 		t.Errorf("알림 저장소를 만듦: %v", err)
+	}
+}
+
+// fakeAlertmanager는 body를 음소거 목록으로 낸다. 빈 문자열이면 500이다.
+func fakeAlertmanager(t *testing.T, body *string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if *body == "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, *body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+const latencySilence = `[{"id":"s1","startsAt":"2026-12-22T00:00:00Z","endsAt":"2026-12-22T01:00:00Z",
+	"matchers":[{"name":"alertname","value":"slo-burn","isRegex":false},{"name":"subject","value":"demo-shop-latency","isRegex":false}]}]`
+
+type muteJSON struct {
+	Notices []struct {
+		Kind string
+	}
+	Muted []struct {
+		Notice struct {
+			Subject, Severity string
+		}
+		SilenceID string `json:"silence_id"`
+		Until     string
+	}
+	MuteChecked bool `json:"mute_checked"`
+}
+
+func decodeMute(t *testing.T, s string) muteJSON {
+	t.Helper()
+	var out muteJSON
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		t.Fatalf("%v: %s", err, s)
+	}
+	return out
+}
+
+func TestBurnMutedUntilExpiry(t *testing.T) {
+	d := newBurnDirs(t, &fakePrometheus{total: 1000, good: 750})
+	body := latencySilence
+	am := fakeAlertmanager(t, &body)
+	got := runAt(t, now, d.args("--alertmanager", am)...)
+	out := decodeMute(t, got.stdout)
+	if got.code != exitOK || !out.MuteChecked || len(out.Notices) != 0 || len(out.Muted) != 1 ||
+		out.Muted[0].Notice.Subject != "demo-shop-latency" || out.Muted[0].SilenceID != "s1" ||
+		out.Muted[0].Until != "2026-12-22T01:00:00Z" {
+		t.Fatalf("%+v", got)
+	}
+	wantAttrs(t, oneSpan(t, d.spans), map[string]any{"bot.ops_board.notices": int64(0), "bot.ops_board.muted": int64(1)})
+
+	body = "[]"
+	out = decodeMute(t, runAt(t, now.Add(time.Hour), d.args("--alertmanager", am)...).stdout)
+	if len(out.Muted) != 0 || len(out.Notices) != 1 || out.Notices[0].Kind != "mute_expired" {
+		t.Errorf("%+v", out)
+	}
+	if out = decodeMute(t, runAt(t, now.Add(2*time.Hour), d.args("--alertmanager", am)...).stdout); len(out.Notices) != 0 {
+		t.Errorf("다시 냄: %+v", out)
+	}
+}
+
+func TestBurnSilenceFailureStillNotifies(t *testing.T) {
+	d := newBurnDirs(t, &fakePrometheus{total: 1000, good: 750})
+	body := ""
+	got := runAt(t, now, d.args("--alertmanager", fakeAlertmanager(t, &body))...)
+	out := decodeMute(t, got.stdout)
+	if got.code != exitOK || out.MuteChecked || len(out.Notices) != 1 || !strings.Contains(got.stderr, "http_500") {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestBurnAlertmanagerUsage(t *testing.T) {
+	d := newBurnDirs(t, &fakePrometheus{})
+	if got := runAt(t, now, d.args("--alertmanager", "am:9093")...); got.code != exitUsage {
+		t.Errorf("%+v", got)
+	}
+	// 주지 않으면 확인하지 않은 것으로 낸다.
+	d = newBurnDirs(t, &fakePrometheus{total: 1000, good: 1000})
+	if got := runAt(t, now, d.args()...); !strings.Contains(got.stdout, `"muted":[],"mute_checked":false`) || got.stderr != "" {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 함께 낸 알림의 표시가 음소거한 알림까지 내보낸 것으로 남기지 않는다.
+func TestBurnMutedNotMarkedWithOthers(t *testing.T) {
+	d := newBurnDirs(t, &fakePrometheus{total: 1000, good: 750, errored: 500})
+	body := latencySilence
+	am := fakeAlertmanager(t, &body)
+	out := decodeMute(t, runAt(t, now, d.args("--alertmanager", am)...).stdout)
+	if len(out.Muted) != 1 || len(out.Notices) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	body = "[]"
+	out = decodeMute(t, runAt(t, now.Add(time.Hour), d.args("--alertmanager", am)...).stdout)
+	if len(out.Notices) != 1 || out.Notices[0].Kind != "mute_expired" {
+		t.Errorf("%+v", out)
 	}
 }
