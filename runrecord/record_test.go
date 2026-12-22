@@ -195,3 +195,16 @@ func TestSpanBurn(t *testing.T) {
 		t.Error("muted 없이 통과")
 	}
 }
+
+func TestSpanCard(t *testing.T) {
+	r := valid()
+	r.Command, r.TaskKey = "card", "card:f"
+	r.Counts = map[string]int64{"items_ok": 2, "items_empty": 1, "items_failed": 1, "items_not_configured": 1}
+	if s, err := Span(r); err != nil || s["bot.ops_board.items_failed"] != int64(1) {
+		t.Fatalf("s = %v, err = %v", s, err)
+	}
+	delete(r.Counts, "items_empty")
+	if _, err := Span(r); err == nil || !strings.Contains(err.Error(), "items_empty") {
+		t.Fatal(err)
+	}
+}

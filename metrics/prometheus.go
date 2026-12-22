@@ -33,6 +33,7 @@ type Series struct {
 // Querier는 *Prometheus가 만족한다.
 type Querier interface {
 	Instant(ctx context.Context, expr string, at time.Time) ([]Series, error)
+	Range(ctx context.Context, expr string, from, to time.Time, step time.Duration) ([]Series, error)
 }
 
 // Prometheus는 Prometheus HTTP API를 읽는다.
@@ -50,10 +51,22 @@ func NewPrometheus(baseURL, token string, client *http.Client) (*Prometheus, err
 }
 
 // Instant는 at 시점의 즉시 조회다. 시계열마다 점이 하나다.
-// warnings가 있는 응답은 일부만 읽은 결과일 수 있어 실패로 본다.
 func (p *Prometheus) Instant(ctx context.Context, expr string, at time.Time) ([]Series, error) {
-	body, err := p.client.Get(ctx, url.Values{"query": {expr}, "time": {strconv.FormatInt(at.Unix(), 10)}},
-		"api", "v1", "query")
+	return p.query(ctx, "query", "vector", url.Values{"query": {expr}, "time": {unix(at)}})
+}
+
+// Range는 from부터 to까지 step마다의 값을 읽는 범위 조회다.
+func (p *Prometheus) Range(ctx context.Context, expr string, from, to time.Time, step time.Duration) ([]Series, error) {
+	return p.query(ctx, "query_range", "matrix", url.Values{"query": {expr}, "start": {unix(from)}, "end": {unix(to)},
+		"step": {strconv.FormatInt(int64(step/time.Second), 10)}})
+}
+
+func unix(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
+
+// query는 /api/v1/<endpoint>의 응답을 읽는다. resultType은 vector나 matrix다.
+// warnings가 있는 응답은 일부만 읽은 결과일 수 있어 실패로 본다.
+func (p *Prometheus) query(ctx context.Context, endpoint, resultType string, params url.Values) ([]Series, error) {
+	body, err := p.client.Get(ctx, params, "api", "v1", endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -64,24 +77,33 @@ func (p *Prometheus) Instant(ctx context.Context, expr string, at time.Time) ([]
 		Data     struct {
 			ResultType string `json:"resultType"`
 			Result     []struct {
-				Metric map[string]string `json:"metric"`
-				Value  []json.RawMessage `json:"value"`
+				Metric map[string]string   `json:"metric"`
+				Value  []json.RawMessage   `json:"value"`  // vector
+				Values [][]json.RawMessage `json:"values"` // matrix
 			} `json:"result"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
 		return nil, bad
 	}
-	if res.Status != "success" || len(res.Warnings) > 0 || res.Data.ResultType != "vector" || res.Data.Result == nil {
+	if res.Status != "success" || len(res.Warnings) > 0 || res.Data.ResultType != resultType || res.Data.Result == nil {
 		return nil, bad
 	}
 	out := make([]Series, 0, len(res.Data.Result))
 	for _, r := range res.Data.Result {
-		point, ok := parsePoint(r.Value)
-		if !ok {
-			return nil, bad
+		raw := r.Values
+		if resultType == "vector" {
+			raw = [][]json.RawMessage{r.Value}
 		}
-		out = append(out, Series{Labels: r.Metric, Points: []Point{point}})
+		points := make([]Point, len(raw))
+		for i, v := range raw {
+			point, ok := parsePoint(v)
+			if !ok {
+				return nil, bad
+			}
+			points[i] = point
+		}
+		out = append(out, Series{Labels: r.Metric, Points: points})
 	}
 	return out, nil
 }
