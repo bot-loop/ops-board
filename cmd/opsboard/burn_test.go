@@ -283,7 +283,7 @@ type muteJSON struct {
 	}
 	Muted []struct {
 		Notice struct {
-			Subject, Severity string
+			Subject, Severity, Kind string
 		}
 		SilenceID string `json:"silence_id"`
 		Until     string
@@ -312,6 +312,14 @@ func TestBurnMutedUntilExpiry(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	wantAttrs(t, oneSpan(t, d.spans), map[string]any{"bot.ops_board.notices": int64(0), "bot.ops_board.muted": int64(1)})
+	// 음소거가 유효한 동안에는 몇 번째 실행이든 만료로 읽히지 않는다.
+	if out.Muted[0].Notice.Kind != "muted" {
+		t.Errorf("첫 실행의 kind = %q", out.Muted[0].Notice.Kind)
+	}
+	second := decodeMute(t, runAt(t, now.Add(time.Minute), d.args("--alertmanager", am)...).stdout)
+	if len(second.Muted) != 1 || second.Muted[0].Notice.Kind != "muted" {
+		t.Errorf("두 번째 실행: %+v", second)
+	}
 
 	body = "[]"
 	out = decodeMute(t, runAt(t, now.Add(time.Hour), d.args("--alertmanager", am)...).stdout)

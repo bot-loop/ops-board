@@ -103,6 +103,10 @@ func TestStateCommandsChangeCandidates(t *testing.T) {
 	if b, err := os.ReadFile(outPath); err != nil || !strings.Contains(string(b), x) {
 		t.Fatal(string(b), err)
 	}
+	// 사람 id가 들어갈 수 있는 결과는 그룹에 열지 않는다.
+	if info, err := os.Stat(outPath); err != nil || info.Mode() != 0o600 {
+		t.Errorf("state --out 권한: %v %v", info, err)
+	}
 }
 
 func TestStateExitCodes(t *testing.T) {

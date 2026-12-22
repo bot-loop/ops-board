@@ -63,7 +63,7 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 	if err != nil {
 		return res.code
 	}
-	if err := write(out, res.body, e.Stdout); err != nil {
+	if err := write(out, res.body, resultFileMode, e.Stdout); err != nil {
 		_, _ = fmt.Fprintln(e.Stderr, err)
 		return exitRecord
 	}

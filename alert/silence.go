@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// KindMuted는 음소거가 유효해 내지 않은 알림이다.
+const KindMuted = "muted"
+
 // KindMuteExpired는 음소거로 내지 않았던 알림이 만료 뒤에도 열려 있는 것이다.
 const KindMuteExpired = "mute_expired"
 

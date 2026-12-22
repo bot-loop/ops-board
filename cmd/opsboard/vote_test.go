@@ -76,6 +76,20 @@ func (a alertsFile) vote(t *testing.T, at time.Time, fp string, occurrence int, 
 	return out.Score
 }
 
+// 결과에 투표자 id가 들어 있어 --out 파일은 만든 계정만 읽는다.
+func TestVoteOutFileMode(t *testing.T) {
+	a := newAlertsFile(t)
+	fp := a.fire(t, "demo-shop-latency", alert.Ticket, 1)
+	out := filepath.Join(a.dir, "vote.json")
+	got := runAt(t, now, append(a.voteArgs(fp, 1, "person:a", "needed"), "--out", out)...)
+	if got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	if info, err := os.Stat(out); err != nil || info.Mode() != 0o600 {
+		t.Errorf("vote --out 권한: %v %v", info, err)
+	}
+}
+
 func TestRevoteKeepsScoreIdentity(t *testing.T) {
 	a := newAlertsFile(t)
 	fp := a.fire(t, "demo-shop-latency", alert.Ticket, 1)

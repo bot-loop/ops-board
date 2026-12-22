@@ -174,6 +174,10 @@ func TestCandidatesListsExcluded(t *testing.T) {
 	if got.code != exitOK || got.stdout != "" {
 		t.Fatalf("%+v", got)
 	}
+	// 결과 파일은 받는 쪽 계정이 그룹으로 읽는다.
+	if info, err := os.Stat(outPath); err != nil || info.Mode() != 0o640 {
+		t.Errorf("결과 파일 권한: %v %v", info, err)
+	}
 	b, err := os.ReadFile(outPath)
 	if err != nil {
 		t.Fatal(err)
