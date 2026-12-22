@@ -48,7 +48,7 @@ func maskQuoted(s string) string {
 	var out strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if (c != '"' && c != '\'' && c != '`') || apostrophe(s, i) {
+		if (c != '"' && c != '\'' && c != '`') || apostrophe(s, i) || trailingApostrophe(s, i) {
 			out.WriteByte(c)
 			continue
 		}
@@ -70,11 +70,21 @@ func maskQuoted(s string) string {
 	return out.String()
 }
 
-// apostrophe는 can't처럼 영문자 사이에 낀 작은따옴표인지 본다.
+// apostrophe는 can't처럼 영문자 사이에 낀 작은따옴표인지 본다. b'값'처럼 한 글자 접두어에 붙은 것은 여는 따옴표다.
 func apostrophe(s string, i int) bool {
-	letter := func(b byte) bool { return b|0x20 >= 'a' && b|0x20 <= 'z' }
-	return s[i] == '\'' && i > 0 && i+1 < len(s) && letter(s[i-1]) && letter(s[i+1])
+	if s[i] != '\'' || i == 0 || i+1 >= len(s) || !letter(s[i-1]) || !letter(s[i+1]) {
+		return false
+	}
+	alone := i == 1 || !letter(s[i-2])
+	return !alone || !strings.ContainsRune("bBrRuUfFxX", rune(s[i-1]))
 }
+
+// trailingApostrophe는 users'처럼 단어 끝에 붙은 작은따옴표인지 본다. 닫는 따옴표와 모양이 같아 여는 자리에서만 쓴다.
+func trailingApostrophe(s string, i int) bool {
+	return s[i] == '\'' && i > 0 && letter(s[i-1]) && (i+1 == len(s) || strings.IndexByte(" \t,.;:!?)", s[i+1]) >= 0)
+}
+
+func letter(b byte) bool { return b|0x20 >= 'a' && b|0x20 <= 'z' }
 
 // Fingerprint는 규칙 id, 서비스, scope 이름, 템플릿의 SHA-256이다.
 func Fingerprint(ruleID, service, scope, template string) string {

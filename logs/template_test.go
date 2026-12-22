@@ -22,6 +22,14 @@ func TestTemplate(t *testing.T) {
 	t.Run("email", same("mail to kim@example.com failed", "mail to lee@test.io failed", "mail to * failed"))
 	t.Run("quoted", same(`can't open "a b" or 'c' as `+"`d`", `can't open "x\"y" or 'it's' as `+"`zz`",
 		`can't open "*" or '*' as `+"`*`"))
+	t.Run("plural_possessive", same("users' token 'hunter' rejected", "users' token 'swordfish' rejected",
+		"users' token '*' rejected"))
+	t.Run("name_possessive", same("James' file 'salary' missing", "James' file 'bonus' missing", "James' file '*' missing"))
+	t.Run("possessive_before_comma", same("users', admins' keys 'alpha' lost", "users', admins' keys 'beta' lost",
+		"users', admins' keys '*' lost"))
+	t.Run("quoted_word_ending_in_s", same("table 'users' locked by 'kim'", "table 'jobs' locked by 'lee'",
+		"table '*' locked by '*'"))
+	t.Run("prefixed_quote", same("key b'hunter' and u'kim' bad", "key b'swordfish' and u'lee' bad", "key b'*' and u'*' bad"))
 	t.Run("unclosed_quote", same("bad name 'kim", "bad name 'lee and more", "bad name '*"))
 	t.Run("uuid", same("order 550e8400-e29b-41d4-a716-446655440000 lost", "order 123e4567-e89b-12d3-a456-426614174000 lost",
 		"order * lost"))
