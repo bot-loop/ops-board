@@ -34,6 +34,7 @@ type outcome struct {
 	body         []byte // 결과 JSON
 	counts       map[string]int64
 	fingerprints []string
+	after        func(context.Context) error // 결과를 쓴 뒤 실행. nil이면 없음
 }
 
 // recorded는 job을 실행하고, 실행 기록을 남긴 뒤에만 결과를 쓴다. job이 실패해도 기록은 남긴다.
@@ -64,6 +65,12 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 		_, _ = fmt.Fprintln(e.Stderr, err)
 		return exitRecord
 	}
+	if res.after != nil {
+		if err := res.after(ctx); err != nil {
+			_, _ = fmt.Fprintln(e.Stderr, err)
+			return exitRecord
+		}
+	}
 	return res.code
 }
 
@@ -72,7 +79,7 @@ func executionStatus(code int, err, ctxErr error) string {
 	switch {
 	case err != nil && errors.Is(ctxErr, context.DeadlineExceeded):
 		return "timeout"
-	case err != nil:
+	case err != nil, code == exitProblem:
 		return "failure"
 	case code == exitUndecidable:
 		return "undecidable"

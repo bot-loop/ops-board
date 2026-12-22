@@ -1,0 +1,10 @@
+schema: ops-board.collect_rule.v1
+id: collect-freshness
+bot: ops-board
+severity: ticket
+max_run_age: 3h
+quiet_hours: 3
+expected:
+  timezone: Asia/Seoul
+  days: [mon, tue, wed, thu, fri]
+  hours: {from: 9, to: 18}

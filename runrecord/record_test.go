@@ -165,3 +165,16 @@ func TestAppend(t *testing.T) {
 		t.Error("파일 아래 경로에 씀")
 	}
 }
+
+func TestSpanCollectCheck(t *testing.T) {
+	r := valid()
+	r.Command, r.TaskKey, r.Status = "collect-check", "collect-check:t", "success"
+	r.Counts = map[string]int64{"problems": 0, "runs": 1, "received": 2, "notices": 0}
+	if s, err := Span(r); err != nil || s["bot.ops_board.received"] != int64(2) {
+		t.Fatalf("s = %v, err = %v", s, err)
+	}
+	delete(r.Counts, "notices")
+	if _, err := Span(r); err == nil || !strings.Contains(err.Error(), "notices") {
+		t.Fatal(err)
+	}
+}

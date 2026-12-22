@@ -188,3 +188,16 @@ func (s *Store) Merged(ctx context.Context, from, to time.Time) ([]Aggregate, er
 	}
 	return out, nil
 }
+
+// CollectRuns는 [from, to)에 성공한 collect 수와, 범위와 무관한 마지막 성공 시각을 돌려준다. 성공이 없으면 zero다.
+func (s *Store) CollectRuns(ctx context.Context, from, to time.Time) (count int, last time.Time, err error) {
+	var latest sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE finished_at >= ? AND finished_at < ?), max(finished_at)
+		FROM collect_run`, from.Unix(), to.Unix()).Scan(&count, &latest); err != nil {
+		return 0, time.Time{}, fmt.Errorf("sketch: 수집 실행 읽기: %w", err)
+	}
+	if latest.Valid {
+		last = time.Unix(latest.Int64, 0).UTC()
+	}
+	return count, last, nil
+}

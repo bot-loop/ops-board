@@ -29,11 +29,12 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `collect`, `candidates`, `cache-cost`, `state`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `collect`, `collect-check`, `candidates`, `cache-cost`, `state`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
+| `alert/` | 알림 지문, 발생, 내보낸 기록의 SQLite 저장 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성, 검사, JSON Lines 저장 | 있음 |
 | `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
 | `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
@@ -137,6 +138,35 @@ sudo usermod -aG ops-board-read <읽는 계정>
 6 * * * * /usr/local/bin/opsboard collect --in /var/lib/ops-board/otel --db /var/lib/ops-board/sketch.db --export-dir /var/lib/ops-board/export --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal >/dev/null
 ```
 
+## 수집 멈춤 감지
+
+```sh
+go run ./cmd/opsboard collect-check --db out/sketch.db --rules rules/collect.yaml --alerts-db out/alerts.db \
+  --bot-version 0.1.0 --trigger human --data-scope internal [--out out/collect-check.json]
+```
+
+| 코드 | 조건 |
+|---|---|
+| `collect_stopped` | 성공한 `collect`가 없거나 마지막 성공이 `max_run_age`보다 오래됨. 시간대와 무관 |
+| `no_spans` | 위가 아니고, 마지막으로 닫힌 창 `quiet_hours`개가 모두 `expected` 안이며 받은 서버 span이 0 |
+
+- 문턱값과 기대 요일·시간대는 `rules/collect.yaml`. 사람이 PR로 바꿈
+- 출력의 `day`, `ok`, `problems`, `errors`는 bot-record `reconcile-daily -json`과 같은 이름과 타입. `notices`는 이번에 새로 낼 알림
+- `problems[].calls`는 그날(UTC) 성공한 `collect` 수, `traces`는 그날 받은 서버 span 수. `reconcile-daily`의 `traces`(기록 저장소의 trace 수)와 뜻이 다름
+- 종료 코드: 0 정상, 5 문제를 찾음(결과 JSON은 냄), 1 저장소 실패, 2 인자·규칙 파일 오류, 4 실행 기록·결과·알림 표시 저장 실패. `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
+- 같은 발생의 알림은 한 번. 결과를 쓰지 못하면 다음 실행에서 다시 냄
+- `--db`는 없는 파일을 만들지 않음. `--alerts-db`는 없으면 만듦. `--db`, `--state-db`와 다른 파일이어야 함
+- 배포 순서는 `collect` 먼저. 옛 저장소 파일은 처음 열 때 스키마가 올라가고, 다음 `collect` 성공 전까지는 `collect_stopped`
+- 이 명령이 있는 기기나 예약기가 멈추면 이 명령도 돌지 않음. bot-record `reconcile-daily` 기대 목록에 `ops-board`를 등록해 다른 곳에서 봐야 함
+- 공휴일처럼 기대 시간대에 요청이 없는 날은 `no_spans`로 나옴
+- 계약은 `docs/design/v0.2.md`의 #12 절
+
+cron 예. `collect`(매시 6분) 뒤에 실행.
+
+```cron
+16 * * * * /usr/local/bin/opsboard collect-check --db /var/lib/ops-board/sketch.db --rules /etc/ops-board/collect.yaml --alerts-db /var/lib/ops-board/alerts.db --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal
+```
+
 ## 늘 느린 엔드포인트 후보
 
 ```sh
@@ -189,10 +219,10 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 
 ## 실행 기록
 
-`collect`, `candidates`, `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`collect`, `collect-check`, `candidates`, `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
-- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기. span을 못 남기면 결과를 내지 않고 종료 코드 4
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`collect-check`). span을 못 남기면 결과를 내지 않고 종료 코드 4
 - 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
 - 결과 쓰기에서 실패하면 종료 코드는 4지만 span은 이미 `success`나 `undecidable`로 남아 있음
 - `state` 명령은 span 대신 상태 파일의 `candidate_event`에 남음
@@ -202,13 +232,13 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`. 다시 실행해도 같은 값 |
-| `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure` |
-| `bot.rule_id`, `bot.rule_version` | `rules/slow.yaml`의 `id`와 파일 해시. `collect`는 없음 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`. 다시 실행해도 같은 값 |
+| `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5 포함) |
+| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `collect`, `candidates`, `cache-cost` |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.command` | `collect`, `collect-check`, `candidates`, `cache-cost` |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -283,4 +313,6 @@ go test -race ./...
 - 실제 서비스에는 `opsboard.cache.*` 속성을 내는 계측이 없음. 붙이기 전까지 데모와 합성 span으로만 확인
 - v1 파일일 때 이미 넣은 문서의 캐시 span은 다시 넣어도 세지 않음
 - 접두사 수 상한 500·50은 가정값
+- `collect-check`, `alert`: 합성 span과 고정 시각으로 멈춤과 정상 0건 구분, 시간대 경계, 알림 1회·심각도 상향, 결과 쓰기 실패 뒤 재발송을 `go test -race`로 확인함
+- `rules/collect.yaml`의 값은 가정값. 실제 `collect` 주기 실행에 붙여 보지 않았고, cron 예도 실행하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

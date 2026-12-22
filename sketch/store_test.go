@@ -479,7 +479,7 @@ func TestOpenUpgradesV1(t *testing.T) {
 	path := v1(t, "INSERT INTO window_stats (window_start, received, accepted) VALUES (0, 1, 1)")
 	s := openAt(t, path, DefaultConfig())
 	var version, rows int
-	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM window_stats").Scan(&rows); err != nil || rows != 1 {
@@ -587,5 +587,70 @@ func TestIngestConcurrentStores(t *testing.T) {
 	wg.Wait()
 	if got := merged(t, stores[0]); len(got) != 1 || got[0].Requests != 2*rounds {
 		t.Fatalf("merged = %+v", got)
+	}
+}
+
+func TestCollectRuns(t *testing.T) {
+	s := openAt(t, filepath.Join(t.TempDir(), "s.db"), DefaultConfig())
+	day := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	runs := func() (int, time.Time) {
+		t.Helper()
+		n, last, err := s.CollectRuns(t.Context(), day, day.Add(24*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, last
+	}
+	if n, last := runs(); n != 0 || !last.IsZero() {
+		t.Fatalf("빈 저장소: %d %s", n, last)
+	}
+	latest := day.Add(25 * time.Hour)
+	// 같은 시각의 두 번째 표시는 한 번이다. 마지막 성공은 범위 밖이어도 돌려준다.
+	for _, at := range []time.Time{day.Add(-time.Second), day, day, day.Add(time.Hour), latest} {
+		if err := s.MarkCollected(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, last := runs(); n != 2 || !last.Equal(latest) {
+		t.Errorf("%d %s", n, last)
+	}
+}
+
+func TestPruneKeepsLastCollectRun(t *testing.T) {
+	s := openAt(t, filepath.Join(t.TempDir(), "s.db"), DefaultConfig())
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	old := now.Add(-DefaultConfig().Retention - time.Hour)
+	for _, at := range []time.Time{old.Add(-time.Hour), old} {
+		if err := s.MarkCollected(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() int {
+		t.Helper()
+		if _, err := s.Prune(t.Context(), now); err != nil {
+			t.Fatal(err)
+		}
+		n, _, err := s.CollectRuns(t.Context(), time.Unix(0, 0), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("마지막 행: %d", n)
+	}
+	if err := s.MarkCollected(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	// 새 성공이 생기면 옛 마지막 행도 지운다.
+	n, _, err := s.CollectRuns(t.Context(), time.Unix(0, 0), now.Add(time.Hour))
+	if err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if _, err := s.Prune(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := s.CollectRuns(t.Context(), time.Unix(0, 0), now.Add(time.Hour)); err != nil || n != 1 {
+		t.Fatal(n, err)
 	}
 }

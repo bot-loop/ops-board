@@ -116,7 +116,7 @@ func collect(ctx context.Context, args []string, e env) int {
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
 	return recorded(ctx, e, run, rec.spansOut, o.out, func(ctx context.Context) (outcome, error) {
-		res, err := runCollect(ctx, o, opts)
+		res, err := runCollect(ctx, o, opts, e.Now)
 		if err != nil {
 			return outcome{code: exitFail}, err
 		}
@@ -146,8 +146,8 @@ func checkCollect(o collectOptions) (fs.FileMode, error) {
 	return mode, nil
 }
 
-// runCollect는 넣기, 내보내기, 정리를 차례로 한다. 앞이 실패하면 뒤를 하지 않는다.
-func runCollect(ctx context.Context, o collectOptions, opts export.Options) (res outcome, err error) {
+// runCollect는 넣기, 내보내기, 정리를 차례로 하고 셋이 모두 끝나면 성공을 표시한다. 앞이 실패하면 뒤를 하지 않는다.
+func runCollect(ctx context.Context, o collectOptions, opts export.Options, now func() time.Time) (res outcome, err error) {
 	store, err := sketch.Open(ctx, o.db, sketch.DefaultConfig())
 	if err != nil {
 		return res, err
@@ -166,6 +166,9 @@ func runCollect(ctx context.Context, o collectOptions, opts export.Options) (res
 		return res, err
 	}
 	if out.RemovedFiles, err = export.PruneFiles(o.exportDir, opts.AsOf.Add(-o.keep), out.ExportFile); err != nil {
+		return res, err
+	}
+	if err := store.MarkCollected(ctx, now()); err != nil {
 		return res, err
 	}
 	body, err := encode(out)
