@@ -29,10 +29,10 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | 계획 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `candidates`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
-| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 계획 |
+| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
 | `evidence/` | 임계 경로, 순차 호출, 캐시 미스 비용 | 계획 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
 | `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
@@ -99,6 +99,18 @@ curl -s http://127.0.0.1:20320/api/v2/traces/<traceID>   # 위 응답의 traceID
 docker compose -f local/compose.yaml down -v
 ```
 
+## 늘 느린 엔드포인트 후보
+
+```sh
+go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest [--known known.json] [--out out/candidates.json]
+```
+
+- 문턱값은 `rules/slow.yaml`. 사람이 PR로 바꿈
+- `--db`는 `sketch`로 만든 파일. 없는 경로는 만들지 않고 종료 코드 1
+- `--known`은 이미 이슈가 있는 엔드포인트 목록(`ops-board.known_issues.v1`). 걸린 곳은 `excluded`에 남음
+- 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄). `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
+- 판정 규칙과 출력 형식은 `docs/design/v0.1.md`의 #3 절
+
 ## 검증
 
 ```sh
@@ -118,5 +130,9 @@ go test -race ./...
 - 위 실행의 `spans.jsonl`을 임시 코드로 `sketch`, `export`에 넣어 서버 span 300개가 창 줄 4개가 되는 것을 확인함. 이를 실행하는 명령은 아직 없음
 - Tempo 조회 응답은 `sketch`에 넣어 보지 못함
 - 키 수 상한 2,000(창)·300(서비스)은 가정값. 운영 자료로 다시 정해야 함. 운영 부하의 수집 시간과 SQLite 쓰기 지연도 재지 않음
-- 이 패키지를 주기 실행하는 `cmd/opsboard`는 아직 없음
+- `rules`, `opsboard candidates`: 합성 span으로 N일 경계, 업무 시간대 밖, 요청 0, 완전 정지, 종료 코드를 `go test -race`로 확인함
+- 기준값이 실제 서비스에 맞는지는 확인하지 못함. 운영 자료 2주치로 후보 수를 본 뒤 사람이 고침
+- 공휴일은 따로 다루지 않음. 요청이 줄면 모르는 날이 되고 그대로면 업무일로 셈
+- ontology 저장된 질의(bot-loop/ontology#28)는 아직 없어 `--known`은 손으로 만든 파일로만 확인함
+- `opsboard`를 주기 실행하는 구성은 아직 없음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
