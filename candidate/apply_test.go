@@ -189,6 +189,73 @@ func TestApplySameDateReversal(t *testing.T) {
 	}
 }
 
+// 되돌아와 open이 된 후보는 앞 이슈의 issue_ref가 남아 있어도 뒤집기 전 상태로 복구한다.
+func TestApplySameDateReversalAfterReturn(t *testing.T) {
+	s := newStore(t)
+	apply(t, s, one(d1, rules.Satisfied), now)
+	if err := s.MarkIssued(t.Context(), Fingerprint("slow-p50", key), "kim", "issue:1", now); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, s, one(d2, rules.NotSatisfied), now)
+	apply(t, s, one(d3, rules.Satisfied), now)
+	for range 2 {
+		apply(t, s, one(d3, rules.NotSatisfied), now)
+		apply(t, s, one(d3, rules.Satisfied), now)
+		if r := only(t, s); r.State != StateOpen || r.ReturnCount != 1 || r.ReturnedOn != d3 || r.ResolvedOn != "" ||
+			r.IssueRef != "issue:1" {
+			t.Fatalf("r = %+v", r)
+		}
+	}
+}
+
+// 사람이 닫은 후보는 그때까지 판정한 날짜를 다시 실행해도 그대로이고, 다음 날짜에 되돌아온다.
+func TestApplyRerunAfterHumanResolve(t *testing.T) {
+	for name, ref := range map[string]string{"open": "", "issued": "issue:1"} {
+		t.Run(name, func(t *testing.T) {
+			s := newStore(t)
+			fp := Fingerprint("slow-p50", key)
+			apply(t, s, one(d1, rules.Satisfied), now)
+			if ref != "" {
+				if err := s.MarkIssued(t.Context(), fp, "kim", ref, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// 사람은 판정 날짜(d1) 다음 날 닫는다.
+			if err := s.Resolve(t.Context(), fp, "kim", "고침", now); err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range []rules.Verdict{rules.Satisfied, rules.NotSatisfied, rules.Satisfied} {
+				out := apply(t, s, known(one(d1, v), now, ref), now.Add(time.Hour))
+				if r := only(t, s); len(out) != 1 || r.State != StateResolved || r.ReturnCount != 0 || r.ReturnedOn != "" ||
+					r.ResolvedOn != d1 {
+					t.Fatalf("%s: %+v", v, r)
+				}
+			}
+			// 닫은 실행 날짜(d2)와 같은 판정 날짜는 사람이 보지 않은 자료다.
+			apply(t, s, one(d2, rules.Satisfied), now.Add(24*time.Hour))
+			if r := only(t, s); r.State != StateOpen || r.ReturnCount != 1 || r.ReturnedOn != d2 || r.ResolvedOn != "" {
+				t.Fatalf("r = %+v", r)
+			}
+		})
+	}
+}
+
+// 앞선 버전이 실행 날짜를 resolved_on에 적은 행은 그 날짜까지의 판정으로 되돌아오지 않는다.
+func TestApplyHumanResolvedOnLaterDate(t *testing.T) {
+	s := newStore(t)
+	apply(t, s, one(d1, rules.Satisfied), now)
+	if err := s.Resolve(t.Context(), Fingerprint("slow-p50", key), "kim", "고침", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), "UPDATE candidate SET resolved_on = ?", d3); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, s, one(d2, rules.Satisfied), now)
+	if r := only(t, s); r.State != StateResolved || r.ReturnCount != 0 || r.ResolvedOn != d3 {
+		t.Fatalf("r = %+v", r)
+	}
+}
+
 func TestApplyUndecidedKeepsOpen(t *testing.T) {
 	s := newStore(t)
 	apply(t, s, one(d1, rules.Satisfied), now)

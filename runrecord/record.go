@@ -34,7 +34,7 @@ var countKeys = map[string][]string{
 	"block-report": {"proposed", "missing", "approved", "unapproved", "apply_failed", "readback_failed",
 		"readback_unknown", "wrong_blocks", "overdue"},
 	"burn":          {"slos", "page", "ticket", "stopped", "low_traffic", "no_data", "notices", "muted"},
-	"candidates":    {"candidates", "new", "returned", "suppressed", "issued", "undecided", "stopped", "evidence_missing"},
+	"candidates":    {"candidates", "new", "returned", "suppressed", "issued", "resolved", "undecided", "stopped", "evidence_missing"},
 	"cache-cost":    {"prefixes", "unmapped", "evidence_missing"},
 	"card":          {"items_ok", "items_empty", "items_failed", "items_not_configured"},
 	"collect":       {"files", "documents", "duplicate_documents", "spans", "accepted", "rejected", "export_rows", "empty_windows"},

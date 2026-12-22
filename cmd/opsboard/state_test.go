@@ -49,7 +49,7 @@ func candidatesRun(t *testing.T, db, date string) candidatesJSON {
 
 func TestStateCommandsChangeCandidates(t *testing.T) {
 	db := database(t, load{"a", "/x", workdays, 400}, load{"b", "/y", workdays, 400})
-	first := candidatesRun(t, db, "2026-12-18")
+	first := candidatesRun(t, db, "2026-12-17")
 	if len(first.Candidates) != 2 {
 		t.Fatalf("%+v", first)
 	}
@@ -71,7 +71,7 @@ func TestStateCommandsChangeCandidates(t *testing.T) {
 	if len(got.Candidates) != 1 || got.Candidates[0].State != "issued" || got.Candidates[0].IssueRef != "issue:7" {
 		t.Fatalf("%+v", got)
 	}
-	next := runAt(t, now, args(db, "2026-12-21")...)
+	next := runAt(t, now, args(db, "2026-12-18")...)
 	out := decode(t, next.stdout)
 	if next.code != exitOK || len(out.Candidates) != 0 || len(out.Excluded) != 2 ||
 		out.Excluded[0].Reason != "suppressed" || out.Excluded[0].Ref != "" ||
@@ -81,6 +81,11 @@ func TestStateCommandsChangeCandidates(t *testing.T) {
 
 	stateRun(t, cmd("reopen", x, "--reason", "다시 봄")...)
 	stateRun(t, cmd("resolve", y, "--reason", "고침")...)
+	// 이미 판정한 날짜를 다시 실행하면 사람이 닫은 후보는 빠진 채로 남는다.
+	rerun := candidatesRun(t, db, "2026-12-18")
+	if len(rerun.Candidates) != 1 || len(rerun.Excluded) != 1 || rerun.Excluded[0].Reason != "resolved" {
+		t.Fatalf("%+v", rerun)
+	}
 	last := candidatesRun(t, db, "2026-12-21")
 	if len(last.Candidates) != 2 {
 		t.Fatalf("%+v", last)
@@ -151,6 +156,28 @@ func TestStateExitCodes(t *testing.T) {
 	}
 	if got := stateRun(t, "list", "--state-db", on); got.Candidates[0].State != "open" {
 		t.Errorf("%+v", got)
+	}
+}
+
+// 사람이 닫은 뒤 같은 판정 날짜를 다시 실행하면 excluded로만 남고, 실행 기록도 남는다.
+func TestCandidatesRerunAfterResolve(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	fp := candidatesRun(t, db, "2026-12-18").Candidates[0].Fingerprint
+	stateRun(t, "resolve", "--state-db", stateDB(db), "--fingerprint", fp, "--by", "kim", "--reason", "고침")
+
+	again := runAt(t, now, args(db, "2026-12-18")...)
+	out := decode(t, again.stdout)
+	if again.code != exitOK || len(out.Candidates) != 0 || len(out.Excluded) != 1 ||
+		out.Excluded[0].Reason != "resolved" || out.Excluded[0].Ref != "" {
+		t.Fatalf("%+v", again)
+	}
+	if r := openCandidates(t, stateDB(db))[0]; r.State != candidate.StateResolved || r.ReturnCount != 0 || r.ResolvedOn != "2026-12-18" {
+		t.Fatalf("%+v", r)
+	}
+
+	next := candidatesRun(t, db, "2026-12-21")
+	if len(next.Candidates) != 1 || !next.Candidates[0].Returned || next.Candidates[0].ReturnCount != 1 {
+		t.Fatalf("%+v", next)
 	}
 }
 

@@ -315,6 +315,12 @@ func (s *Store) decide(ctx context.Context, fp, by, detail string, to State, fro
 		ev := event{record: fp, from: r.State, to: to, cause: causeHuman, actor: by, detail: detail}
 		r.State, r.ChangedAt = to, now
 		r.ResolvedOn, r.SuppressedBy, r.SuppressReason, r.SuppressedUntil = "", "", "", ""
+		if to == StateResolved {
+			// 사람이 본 것은 마지막 판정까지라 실행 날짜가 아니라 그 판정 날짜를 적는다.
+			if r.ResolvedOn, err = lastDate(ctx, tx, r.RuleID); err != nil {
+				return err
+			}
+		}
 		edit(&r)
 		if err := save(ctx, tx, r); err != nil {
 			return err
@@ -346,14 +352,12 @@ func (s *Store) MarkIssued(ctx context.Context, fp, by, ref string, now time.Tim
 	return s.decide(ctx, fp, by, ref, StateIssued, []State{StateOpen}, now, func(r *Record) { r.IssueRef = ref })
 }
 
-// Resolve는 open이나 issued 후보를 닫는다. 닫은 날짜는 now의 UTC 날짜다.
+// Resolve는 open이나 issued 후보를 닫는다. ResolvedOn은 그 규칙을 마지막으로 판정한 날짜다.
 func (s *Store) Resolve(ctx context.Context, fp, by, reason string, now time.Time) error {
 	if err := checkText("reason", reason, maxReasonBytes); err != nil {
 		return err
 	}
-	return s.decide(ctx, fp, by, reason, StateResolved, []State{StateOpen, StateIssued}, now, func(r *Record) {
-		r.ResolvedOn = now.UTC().Format(time.DateOnly)
-	})
+	return s.decide(ctx, fp, by, reason, StateResolved, []State{StateOpen, StateIssued}, now, func(*Record) {})
 }
 
 // Reopen은 suppressed나 resolved 후보를 다시 연다.

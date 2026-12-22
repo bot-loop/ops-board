@@ -285,11 +285,11 @@ func TestSummarizeCandidates(t *testing.T) {
 			{Fingerprint: "old", Evidence: evidence.Evidence{Status: evidence.StatusNoSample}},
 			{Fingerprint: "back", Returned: true, Evidence: ok},
 		},
-		Excluded:  []outputExcluded{{Reason: "suppressed"}, {Reason: "suppressed"}, {Reason: "issued"}},
+		Excluded:  []outputExcluded{{Reason: "suppressed"}, {Reason: "suppressed"}, {Reason: "issued"}, {Reason: "resolved"}},
 		Undecided: 4,
 		Stopped:   []outputStopped{{}},
 	})
-	want := map[string]int64{"candidates": 3, "new": 1, "returned": 1, "suppressed": 2, "issued": 1,
+	want := map[string]int64{"candidates": 3, "new": 1, "returned": 1, "suppressed": 2, "issued": 1, "resolved": 1,
 		"undecided": 4, "stopped": 1, "evidence_missing": 1}
 	if !maps.Equal(counts, want) || !slices.Equal(fingerprints, []string{"new", "back"}) {
 		t.Errorf("counts = %v, fingerprints = %v", counts, fingerprints)
