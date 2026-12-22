@@ -1,0 +1,5 @@
+# 서비스마다 이슈를 만들 곳 한 줄. 여기에 없는 서비스는 제안할 수 없다.
+schema: ops-board.issue_targets.v1
+id: issue-targets
+targets:
+  - {service: demo-shop, tracker: github, container: bot-loop/ops-board, labels: [performance]}
