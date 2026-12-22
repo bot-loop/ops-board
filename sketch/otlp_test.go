@@ -70,6 +70,24 @@ func TestIngestRejectsUnknownDocument(t *testing.T) {
 	}
 }
 
+// span이 하나도 없는 새 문서만 센다. 같은 문서를 다시 넣은 것은 중복으로만 센다.
+func TestIngestCountsEmptyDocuments(t *testing.T) {
+	s := open(t, DefaultConfig())
+	docs := strings.Join([]string{
+		`{}`,
+		`{"resourceSpans":null}`,
+		`{"resourceSpans":[]}`,
+		`{"trace":{"resourceSpans":null}}`,
+		`{"resourceSpans":[{"scopeSpans":[{"spans":[]}]}]}`,
+		doc(get("x", "/a")),
+		`{}`,
+	}, "\n")
+	r := ingestDoc(t, s, docs)
+	if r.Documents != 7 || r.DuplicateDocuments != 1 || r.EmptyDocuments != 5 || r.Spans != 1 {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
 func TestIngestRejectsOversizedLine(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MaxDocumentBytes = 10_000 // bufio 버퍼(4096)보다 커야 이어 읽는 경로를 지남

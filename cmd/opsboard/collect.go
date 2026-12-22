@@ -48,6 +48,7 @@ type collectFile struct {
 	Name               string       `json:"name"`
 	Documents          int64        `json:"documents"`
 	DuplicateDocuments int64        `json:"duplicate_documents"`
+	EmptyDocuments     int64        `json:"empty_documents"`
 	Spans              int64        `json:"spans"`
 	NotServer          int64        `json:"not_server"`
 	DuplicateSpans     int64        `json:"duplicate_spans"`
@@ -281,7 +282,7 @@ func completeLength(r io.ReaderAt, size int64) (int64, error) {
 
 func fileReport(name string, r sketch.Report) collectFile {
 	return collectFile{
-		Name: name, Documents: r.Documents, DuplicateDocuments: r.DuplicateDocuments,
+		Name: name, Documents: r.Documents, DuplicateDocuments: r.DuplicateDocuments, EmptyDocuments: r.EmptyDocuments,
 		Spans: r.Spans, NotServer: r.NotServer, DuplicateSpans: r.DuplicateSpans,
 		BadTime: r.BadTime, TooOld: r.TooOld, TooNew: r.TooNew,
 		NoService: r.NoService, NoRoute: r.NoRoute, RawRoute: r.RawRoute, NoMethod: r.NoMethod, KeyLimit: r.KeyLimit,

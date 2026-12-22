@@ -2,6 +2,7 @@ package sketch
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -13,7 +14,9 @@ const maxRouteBytes = 200
 const placeholder = "\x00"
 
 var (
-	bracketName = regexp.MustCompile(`^[.*+]*([A-Za-z_][A-Za-z0-9_-]*)`)
+	bracketName = regexp.MustCompile(`^[.*+$]*([A-Za-z_][A-Za-z0-9_-]*)(.*)$`)
+	groupName   = regexp.MustCompile(`^(?:\?P?<|[./]:)([A-Za-z_][A-Za-z0-9_]*)>?(.*)$`)
+	word        = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 	colonName   = regexp.MustCompile(`(^|[.-]):([A-Za-z_][A-Za-z0-9_]*)[?*+]?`)
 	starSegment = regexp.MustCompile(`^(\*{1,2}|\*[A-Za-z_][A-Za-z0-9_]*)$`)
 	fourDigits  = regexp.MustCompile(`[0-9]{4}`)
@@ -77,20 +80,38 @@ func replaceBrackets(route string) (string, bool) {
 	return out.String(), len(closers) == 0
 }
 
+// placeholderBody는 바깥 괄호 안쪽이 자리표시자 꼴이고 원시 값을 품지 않는지 본다.
 func placeholderBody(open byte, body string) bool {
 	if open == '(' {
-		for _, prefix := range []string{"?P<", "?<", ".:", "/:"} {
-			if strings.HasPrefix(body, prefix) {
-				return true
-			}
-		}
-		return false
+		m := groupName.FindStringSubmatch(body)
+		return m != nil && !looksLikeID(m[1]) && !rawValue(m[2])
 	}
-	if strings.HasPrefix(body, "$") {
+	if body == "$" {
 		return true
 	}
 	m := bracketName.FindStringSubmatch(body)
-	return m != nil && !looksLikeID(m[1])
+	return m != nil && !looksLikeID(m[1]) && nameSuffix(m[2])
+}
+
+// nameSuffix는 자리표시자 이름 뒤에 올 수 있는 꼴인지 본다.
+func nameSuffix(rest string) bool {
+	switch {
+	case rest == "" || rest == "?" || rest == "*" || rest == "+" || rest == "...":
+		return true
+	case rest[0] == ':':
+		return !rawValue(rest[1:])
+	case rest[0] == '=':
+		return !slices.ContainsFunc(strings.Split(rest[1:], "/"), rawValue)
+	}
+	return false
+}
+
+// rawValue는 제약식이나 기본값 자리에 실제 값이 들어온 것인지 본다. 세 자리 이하 숫자는 기본값으로 둔다.
+func rawValue(s string) bool {
+	if !word.MatchString(s) || len(s) <= 3 && allDigits.MatchString(s) {
+		return false
+	}
+	return strings.Contains(s, "@") || looksLikeID(s)
 }
 
 func templateSegment(segment string) bool {

@@ -5,6 +5,7 @@ package otlp
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -79,9 +80,14 @@ func Parse(line []byte) ([]ResourceSpans, error) {
 			return nil, ErrBadDocument
 		}
 	}
-	var out []ResourceSpans
-	if err := json.Unmarshal(raw, &out); err != nil {
+	// ProtoJSON은 필드의 null은 허용하고 repeated 필드 안의 null은 금지한다.
+	var elements []*ResourceSpans
+	if err := json.Unmarshal(raw, &elements); err != nil || slices.Contains(elements, nil) {
 		return nil, ErrBadDocument
+	}
+	var out []ResourceSpans
+	for _, e := range elements {
+		out = append(out, *e)
 	}
 	return out, nil
 }

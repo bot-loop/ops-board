@@ -53,6 +53,8 @@
 | `resourceSpans` | OTLP JSON |
 | `trace.resourceSpans` | Tempo `GET /api/v2/traces/<id>` 응답 |
 | 키가 하나도 없는 `{}` | 빈 요청으로 보고 0건 처리 |
+| `resourceSpans`의 값이 `null`(`trace.resourceSpans` 포함) | 필드가 없는 것과 같은 빈 요청. 0건 처리(<https://protobuf.dev/programming-guides/json/>) |
+| `resourceSpans` 배열 안의 `null`, `{"trace": null}`, `{"trace": {}}` | `ErrBadDocument` |
 | 그 밖(`batches`, `resourceMetrics`, 배열 등) | `ErrBadDocument` |
 
 - OTLP JSON 규격(<https://github.com/open-telemetry/opentelemetry-proto/blob/main/docs/specification.md#json-protobuf-encoding>)에서 지킬 것
@@ -148,6 +150,7 @@ type Report struct {
 	BadTime, TooOld, TooNew                          int64
 	NoService, NoRoute, RawRoute, NoMethod, KeyLimit int64
 	Accepted                                         int64
+	EmptyDocuments                                   int64 // span이 하나도 없는 새 문서
 }
 ```
 
@@ -192,8 +195,12 @@ type Report struct {
 
 1. 빈 문자열, 200바이트 초과, 잘못된 UTF-8, U+FFFD, 공백·제어 문자
 2. 괄호 `{}` `<>` `[]` `()`의 짝이 안 맞음. 바깥 괄호 한 쌍을 자리표시자 하나로 보고, 그 안의 `/`는 구분자로 보지 않음
-   - `{}` `<>` `[]`: 안쪽 맨 앞이 `$`이거나, `.` `*` `+`가 0개 이상 온 뒤 `[A-Za-z_][A-Za-z0-9_-]*` 꼴 이름. 이름이 ID 모양이면 거부
-   - `()`: 안쪽이 `?P<`, `?<`, `.:`, `/:`로 시작할 때만 허용
+   - `{}` `<>` `[]`: 안쪽이 `$` 하나이거나, `.` `*` `+` `$`가 0개 이상 온 뒤 `[A-Za-z_][A-Za-z0-9_-]*` 꼴 이름. 이름이 ID 모양이면 거부. 이름 뒤에는 아래만 허용
+     - 끝, 또는 `?` `*` `+` `...` 중 하나로 끝
+     - `:` 뒤 제약식. 제약식이 원시 값이면 거부
+     - `=` 뒤 기본값이나 하위 패턴. `/`로 나눈 조각 하나라도 원시 값이면 거부
+   - `()`: `?P<이름>`, `?<이름>`, `.:이름`, `/:이름` 뒤에 나머지. 이름이 ID 모양이거나 나머지가 원시 값이면 거부
+   - 원시 값: 영문자, 숫자, `_` `.` `@` `-`로만 된 낱말이면서 `@`를 품거나 ID 모양인 것. 숫자만 세 자리 이하는 `{page=1}` 같은 기본값이라 뺌. 정규식이나 `min(2000)` 같은 함수 꼴은 낱말이 아니라서 숫자를 품어도 통과
 3. 괄호를 자리표시자 표시(제어 문자 하나)로 바꾸고 `/`로 나눈 조각마다 검사
    - 조각이 `:`로 시작하거나 `.:`, `-:`를 품으면 `:이름`(뒤에 `?` `*` `+` 하나 허용)을 자리표시자로 바꿈. 이름이 ID 모양이면 거부
    - `*`, `**`, `*이름`은 자리표시자
@@ -211,12 +218,18 @@ type Report struct {
 | `/posts/[id]`, `/docs/[...slug]` | `/search?q=a`, `/a%20b`, `/u/a@example.com`, `http://h/x?a` |
 | `{controller=Home}/{action=Index}/{id?}`, `/v1/{name=projects/*}:cancel` | `/Products(5)`, `/o/{id`, `/x/{12}`, `/x/:12` |
 | `/oauth2/callback`, `/api/v2/sha256/{digest}`, `/a/{id:[0-9]{4}}` | `GET /items/{id}`, 제어 문자 포함, 201바이트 경로 |
+| `/x/{$}`, `/x/{$id}`, `/x/{page=1}` | `/x/{$98765432}`, `/x/{id=98765432}` |
+| `/x/{id:int}`, `/x/{id:min(2000)}`, `/x/{id:range(1000,9999)}`, `/x/{id:[0-9]{4}}` | `/x/{id:98765432}`, `/x/{id:a@b.com}`, `/x/<int:98765432>` |
+| `/v1/{name=projects/*/locations/*}` | `/x/{name=orders/98765432}`, `/x/{id/98765432}`, `/x/{id/abc}` |
+| `/o/:id(.:format)`, `/a(/:id)` | `/x/(?P<id>98765432)`, `/x/(.:98765432)` |
+| `/x/[...slug]`, `/x/{file}.{ext}`, `/x/<path:rest>` | `/x/[id/98765432]`, `/x/{id@a.com}` |
 
-- 위 표 전체를 시제품으로 돌려 판정이 맞는 것을 확인함
+- 위 표는 `sketch/route_test.go`로 판정을 확인함
 - 거부한 라우트 값은 로그·오류·DB에 남기지 않음. 원시 경로에 이메일이나 주문 번호가 섞일 수 있음
-- 한계 둘
+- 한계
   - `/users/alice`처럼 ID 모양이 아닌 원시 경로는 통과함. 이 경우를 키 수 상한이 막음
   - `/404`, `/reports/2026/summary` 같은 고정 경로도 거부됨. `rejected_raw_route`가 늘어난 것으로 알 수 있음
+  - 괄호 안의 원시 값은 제약식·기본값·나머지가 낱말 하나일 때만 걸림. `{id:98765432?}`, `{id:int=98765432}`, `(/:id/98765432)`처럼 다른 글자가 섞이면 통과함
 
 ### 중복 입력
 

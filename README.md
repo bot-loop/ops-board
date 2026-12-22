@@ -115,6 +115,7 @@ go run ./cmd/opsboard collect --in out/otel --db out/sketch.db --export-dir out/
 - 깨진 파일이 있으면 나머지는 넣고 내보내지 않음(종료 코드 1). stderr의 파일을 `--in` 밖으로 옮기고 다시 실행
 - 내보낸 뒤 보관 기간(35일)이 지난 집계와 `--keep`이 지난 내보내기 파일을 지움
 - 요약 JSON(`ops-board.collect.v1`)의 `files`는 읽은 순서. 회전 때문에 다시 나열하면 같은 파일이 한 번 더 들어감
+- `files[].empty_documents`는 span이 하나도 없는 새 문서 수. `{}`와 `{"resourceSpans": null}`도 여기에 셈
 - 읽는 쪽(bot-loop/ontology#19)은 이름순으로 마지막 `endpoint-window.v1.*.jsonl`을 읽음. 첫 적재는 `--window 336h`
 - 계약은 `docs/design/v0.1.md`의 #24 절
 
@@ -257,6 +258,7 @@ go test -race ./...
 - 스택을 하루 이상 돌린 적 없음
 - 위 실행의 `spans.jsonl`을 임시 코드로 `sketch`, `export`에 넣어 서버 span 300개가 창 줄 4개가 되는 것을 확인함. `collect`가 생기기 전의 확인이고, `collect`를 로컬 스택의 출력에 붙여 보지는 않음
 - Tempo 조회 응답은 `sketch`에 넣어 보지 못함
+- 라우트 괄호 판정과 `null` 입력: 합성 라우트와 문서로 `go test -race`를 돌려 확인함. 웹 프레임워크 전체의 라우트 표기는 확인하지 못함. `{id:98765432?}`, `{id:int=98765432}`, `(/:id/98765432)`처럼 값에 다른 글자가 섞인 경로는 통과함
 - 키 수 상한 2,000(창)·300(서비스)은 가정값. 운영 자료로 다시 정해야 함. 운영 부하의 수집 시간과 SQLite 쓰기 지연도 재지 않음
 - `rules`, `opsboard candidates`: 합성 span으로 N일 경계, 업무 시간대 밖, 요청 0, 완전 정지, 종료 코드를 `go test -race`로 확인함
 - 기준값이 실제 서비스에 맞는지는 확인하지 못함. 운영 자료 2주치로 후보 수를 본 뒤 사람이 고침

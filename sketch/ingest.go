@@ -25,6 +25,8 @@ type Report struct {
 	Accepted                                         int64
 	// Cache는 캐시 span의 판정이다. 캐시 span은 위에서 NotServer로도 센다.
 	Cache CacheReport
+	// EmptyDocuments는 span이 하나도 없는 새 문서다.
+	EmptyDocuments int64
 }
 
 type spanID struct{ trace, span string }
@@ -136,6 +138,7 @@ func (in *ingest) document(ctx context.Context, line []byte) error {
 	if err != nil {
 		return err
 	}
+	before := in.report.Spans
 	for _, rs := range resources {
 		service, hasService := serviceName(rs.Resource.Attributes)
 		for _, ss := range rs.ScopeSpans {
@@ -145,6 +148,9 @@ func (in *ingest) document(ctx context.Context, line []byte) error {
 				}
 			}
 		}
+	}
+	if in.report.Spans == before {
+		in.report.EmptyDocuments++
 	}
 	return nil
 }

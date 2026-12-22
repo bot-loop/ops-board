@@ -54,3 +54,28 @@ func TestParseRejects(t *testing.T) {
 		t.Errorf("빈 문서: %v %v", rs, err)
 	}
 }
+
+// {"resourceSpans": null}과 {}는 빈 요청이고, repeated 필드 안의 null과 없는 trace는 거부한다.
+func TestParseNull(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc string
+		bad bool
+	}{
+		"resource_spans_null":       {`{"resourceSpans":null}`, false},
+		"trace_resource_spans_null": {`{"trace":{"resourceSpans":null}}`, false},
+		"resource_spans_empty":      {`{"resourceSpans":[]}`, false},
+		"null_element":              {`{"resourceSpans":[null]}`, true},
+		"null_after_element":        {`{"resourceSpans":[{},null]}`, true},
+		"trace_null_element":        {`{"trace":{"resourceSpans":[null]}}`, true},
+		"null":                      {`null`, true},
+		"trace_null":                {`{"trace":null}`, true},
+		"trace_empty":               {`{"trace":{}}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rs, err := Parse([]byte(c.doc))
+			if len(rs) != 0 || errors.Is(err, ErrBadDocument) != c.bad || (err != nil) != c.bad {
+				t.Errorf("Parse(%s) = %v, %v", c.doc, rs, err)
+			}
+		})
+	}
+}

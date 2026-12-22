@@ -430,3 +430,16 @@ func TestCollectPrunesAfterExport(t *testing.T) {
 		t.Fatal(list, err)
 	}
 }
+
+func TestCollectReportsEmptyDocuments(t *testing.T) {
+	d := newCollectDirs(t)
+	writeFile(t, filepath.Join(d.in, "spans.jsonl"), `{"resourceSpans":null}`+"\n")
+	got := runAt(t, collectAt, d.args()...)
+	if got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	out := decodeCollect(t, got.stdout)
+	if len(out.Files) != 1 || out.Files[0].EmptyDocuments != 1 || !strings.Contains(got.stdout, `"empty_documents":1`) {
+		t.Fatalf("%s", got.stdout)
+	}
+}
