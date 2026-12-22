@@ -1,0 +1,24 @@
+{
+ "traces": [
+  {
+   "traceID": "ab1ebcdd367647c027d64b0e294c47f",
+   "rootServiceName": "orders",
+   "rootTraceName": "GET /orders/{id}",
+   "spanSets": [
+    {
+     "spans": [
+      {
+       "spanID": "00f067aa0ba902b7",
+       "startTimeUnixNano": "1766300000000000000",
+       "durationNanos": "375381000"
+      }
+     ],
+     "matched": 1
+    }
+   ]
+  }
+ ],
+ "metrics": {
+  "inspectedTraces": 1
+ }
+}

@@ -17,7 +17,8 @@ const (
 )
 
 const usage = `사용법:
-  opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--out <파일>] [--timeout 10m]
+  opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--tempo <URL>] [--out <파일>] [--timeout 10m]
+    (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
   opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
   opsboard state issued --state-db <파일> --fingerprint <지문> --by <누구> --ref <참조>

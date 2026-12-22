@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DataDog/sketches-go/ddsketch"
+	"github.com/bot-loop/ops-board/internal/otlp"
 )
 
 // Report는 IngestOTLP 한 번의 결과다. Spans는 NotServer부터 Accepted까지의 합과 같다.
@@ -122,7 +123,7 @@ func (in *ingest) document(ctx context.Context, line []byte) error {
 		in.report.DuplicateDocuments++
 		return nil
 	}
-	resources, err := parseDocument(line)
+	resources, err := otlp.Parse(line)
 	if err != nil {
 		return err
 	}
@@ -140,9 +141,9 @@ func (in *ingest) document(ctx context.Context, line []byte) error {
 }
 
 // span은 설계 문서 「span 하나의 판정 순서」대로 판정한다. 앞에서 걸리면 뒤를 보지 않는다.
-func (in *ingest) span(ctx context.Context, service string, hasService bool, sp otlpSpan) error {
+func (in *ingest) span(ctx context.Context, service string, hasService bool, sp otlp.Span) error {
 	in.report.Spans++
-	if !sp.isServer() {
+	if !isServer(sp) {
 		in.report.NotServer++
 		return nil
 	}
@@ -154,7 +155,7 @@ func (in *ingest) span(ctx context.Context, service string, hasService bool, sp 
 		}
 		in.seen[id] = true
 	}
-	start, end, ok := sp.times()
+	start, end, ok := sp.Times()
 	if !ok {
 		in.report.BadTime++
 		return nil
@@ -178,7 +179,7 @@ func (in *ingest) span(ctx context.Context, service string, hasService bool, sp 
 		w.stats.NoService++
 		return nil
 	}
-	route, ok := stringAttr(sp.Attributes, "http.route")
+	route, ok := otlp.String(sp.Attributes, "http.route")
 	if !ok {
 		w.stats.NoRoute++
 		return nil
@@ -187,7 +188,7 @@ func (in *ingest) span(ctx context.Context, service string, hasService bool, sp 
 		w.stats.RawRoute++
 		return nil
 	}
-	method, ok := sp.method()
+	method, ok := method(sp)
 	if !ok {
 		w.stats.NoMethod++
 		return nil
@@ -209,7 +210,7 @@ func (in *ingest) span(ctx context.Context, service string, hasService bool, sp 
 		return fmt.Errorf("스케치 누적: %w", err)
 	}
 	d.requests++
-	if sp.isError() {
+	if isError(sp) {
 		d.errors++
 	}
 	w.stats.Accepted++
