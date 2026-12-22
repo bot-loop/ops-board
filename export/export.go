@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -28,11 +29,12 @@ var (
 	ErrBadOptions = errors.New("export: 잘못된 옵션")
 )
 
-// Options는 내보낼 범위다.
+// Options는 내보낼 범위와 파일 권한이다.
 type Options struct {
 	From, To time.Time     // 정시, [From, To)
 	AsOf     time.Time     // 내보내는 시각. 창이 닫혔는지 판단하는 기준
 	Grace    time.Duration // 0 이상. 0은 유예 없음
+	Mode     fs.FileMode   // WriteFile만 씀. 0600, 0640, 0644. 0은 0600
 }
 
 // Summary는 쓴 내용의 요약이다.
@@ -138,9 +140,17 @@ func Write(ctx context.Context, w io.Writer, s *sketch.Store, o Options) (Summar
 	return sum, nil
 }
 
-// WriteFile은 같은 디렉터리의 임시 파일에 쓰고 fsync한 뒤 이름을 바꾼다.
+// WriteFile은 같은 디렉터리의 임시 파일에 쓰고 권한을 맞춘 뒤 fsync하고 이름을 바꾼다.
 // 실패하면 임시 파일을 지우고 기존 파일을 그대로 둔다.
 func WriteFile(ctx context.Context, path string, s *sketch.Store, o Options) (sum Summary, err error) {
+	mode := o.Mode
+	switch mode {
+	case 0:
+		mode = 0o600
+	case 0o600, 0o640, 0o644:
+	default:
+		return Summary{}, fmt.Errorf("%w: 파일 권한 %v", ErrBadOptions, mode)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return Summary{}, fmt.Errorf("export: 임시 파일: %w", err)
@@ -157,6 +167,10 @@ func WriteFile(ctx context.Context, path string, s *sketch.Store, o Options) (su
 	}()
 	if sum, err = Write(ctx, tmp, s, o); err != nil {
 		return sum, err
+	}
+	// CreateTemp의 권한은 umask의 영향을 받으므로 이름을 바꾸기 전에 직접 정한다.
+	if err := tmp.Chmod(mode); err != nil {
+		return sum, fmt.Errorf("export: 권한: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		return sum, fmt.Errorf("export: fsync: %w", err)

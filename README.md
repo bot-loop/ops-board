@@ -29,7 +29,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `candidates`, `cache-cost`, `state`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `collect`, `candidates`, `cache-cost`, `state`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
@@ -103,6 +103,39 @@ curl -s http://127.0.0.1:20320/api/v2/traces/<traceID>   # 위 응답의 traceID
 docker compose -f local/compose.yaml down -v
 ```
 
+## 수집과 내보내기
+
+```sh
+go run ./cmd/opsboard collect --in out/otel --db out/sketch.db --export-dir out/export \
+  --bot-version 0.1.0 --trigger human --data-scope internal [--window 48h] [--file-mode 0640] [--keep 168h]
+```
+
+- `--in`의 `*.jsonl`을 모두 `sketch`에 넣고, 마지막으로 닫힌 창부터 `--window`만큼을 `endpoint-window.v1.<to>.jsonl`로 냄. 이미 넣은 문서는 건너뜀
+- 쓰는 중인 마지막 줄(줄바꿈 없음)은 다음 실행에서 읽음
+- 깨진 파일이 있으면 나머지는 넣고 내보내지 않음(종료 코드 1). stderr의 파일을 `--in` 밖으로 옮기고 다시 실행
+- 내보낸 뒤 보관 기간(35일)이 지난 집계와 `--keep`이 지난 내보내기 파일을 지움
+- 요약 JSON(`ops-board.collect.v1`)의 `files`는 읽은 순서. 회전 때문에 다시 나열하면 같은 파일이 한 번 더 들어감
+- 읽는 쪽(bot-loop/ontology#19)은 이름순으로 마지막 `endpoint-window.v1.*.jsonl`을 읽음. 첫 적재는 `--window 336h`
+- 계약은 `docs/design/v0.1.md`의 #24 절
+
+### 읽는 쪽 계정
+
+`collect`는 `--export-dir`을 만들지 않음. setgid 디렉터리를 만들고 읽는 쪽 계정을 그 그룹에 넣음.
+
+```sh
+sudo groupadd ops-board-read
+sudo install -d -o <수집 계정> -g ops-board-read -m 2750 /var/lib/ops-board/export
+sudo usermod -aG ops-board-read <읽는 계정>
+```
+
+### cron
+
+매시 6분에 한 번 실행. 창 닫힘 유예 5분 뒤임.
+
+```cron
+6 * * * * /usr/local/bin/opsboard collect --in /var/lib/ops-board/otel --db /var/lib/ops-board/sketch.db --export-dir /var/lib/ops-board/export --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal >/dev/null
+```
+
 ## 늘 느린 엔드포인트 후보
 
 ```sh
@@ -155,7 +188,7 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 
 ## 실행 기록
 
-`candidates`와 `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`collect`, `candidates`, `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
 - 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기. span을 못 남기면 결과를 내지 않고 종료 코드 4
@@ -168,13 +201,13 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`. 다시 실행해도 같은 값 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`. 다시 실행해도 같은 값 |
 | `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure` |
-| `bot.rule_id`, `bot.rule_version` | `rules/slow.yaml`의 `id`와 파일 해시 |
+| `bot.rule_id`, `bot.rule_version` | `rules/slow.yaml`의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `candidates`, `cache-cost` |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. 실패하면 없음 |
+| `bot.ops_board.command` | `collect`, `candidates`, `cache-cost` |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -222,7 +255,7 @@ go test -race ./...
 - 로컬 스택: 위 절차를 VM에서 Docker를 돌리는 arm64 macOS에서 실행함. Linux 호스트의 `LOCAL_UID` 매핑은 확인하지 못함
 - CI는 compose 파일의 문법까지만 검사하고 스택을 띄우지 않음
 - 스택을 하루 이상 돌린 적 없음
-- 위 실행의 `spans.jsonl`을 임시 코드로 `sketch`, `export`에 넣어 서버 span 300개가 창 줄 4개가 되는 것을 확인함. 이를 실행하는 명령은 아직 없음
+- 위 실행의 `spans.jsonl`을 임시 코드로 `sketch`, `export`에 넣어 서버 span 300개가 창 줄 4개가 되는 것을 확인함. `collect`가 생기기 전의 확인이고, `collect`를 로컬 스택의 출력에 붙여 보지는 않음
 - Tempo 조회 응답은 `sketch`에 넣어 보지 못함
 - 키 수 상한 2,000(창)·300(서비스)은 가정값. 운영 자료로 다시 정해야 함. 운영 부하의 수집 시간과 SQLite 쓰기 지연도 재지 않음
 - `rules`, `opsboard candidates`: 합성 span으로 N일 경계, 업무 시간대 밖, 요청 0, 완전 정지, 종료 코드를 `go test -race`로 확인함
@@ -233,7 +266,10 @@ go test -race ./...
 - 상태 저장소의 스키마 올리기는 시험용 두 단계로만 확인함. 여러 프로세스가 동시에 상태를 바꾸는 상황은 시험하지 않음
 - 라우트 표기가 바뀐 배포는 새 지문이 됨. 자동으로 잇지 않음
 - 거절 상한 180일은 가정값
-- `opsboard`를 주기 실행하는 구성은 아직 없음
+- `opsboard collect`: 고정 span 파일로 골든 출력과의 일치, 쓰는 중인 줄, 회전, 깨진 입력, 정리 순서, 파일 권한, 실행 기록을 `go test -race`로 확인함
+- 읽는 쪽 계정: arm64 Linux 컨테이너에서 디렉터리 `10001:20000` `2750`에 `collect`를 실행해 파일이 `0640`임을 확인함. 그룹의 다른 사용자는 읽기 성공·쓰기 거부, 그룹 밖 사용자는 읽기 거부
+- ontology 수집기(bot-loop/ontology#19)와의 실제 연결, 쿠버네티스 `fsGroup`, 하루 수 GB가 넘는 입력의 실행 시간은 확인하지 못함. 매번 전부 다시 읽으므로 Collector의 `max_backups`로 입력 크기를 제한해야 함
+- cron 예와 계정 만들기 명령은 실제 호스트에서 실행하지 않음. `opsboard`를 주기 실행하는 구성은 저장소에 없음
 - `runrecord`, 실행 기록: 합성 span으로 `Validate`, 종료 코드, 실패 기록, 저장 실패, 라우트 미포함을 `go test -race`로 확인함
 - 봇 정의의 bot-runtime 등록은 별도 PR이고, 대사(bot-loop/bot-runtime#30, #39)는 확인하지 못함
 - `evidence`: 합성 trace와 가짜 Tempo 서버로 임계 경로, 순차 호출, ID 형식, 토큰·응답 상한·이름 가리기를 `go test -race`로 확인함

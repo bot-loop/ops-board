@@ -17,7 +17,8 @@
 - 수집 멈춤 알림: ops-board#12. 이 작업은 판단 재료인 `received_spans`까지만 냄
 - `cmd/opsboard` 명령과 실행 주기. 이 작업은 라이브러리만 만듦
 - Tempo HTTP 조회. 받아 둔 응답을 읽는 것은 범위 안
-- 파일을 ontology로 옮기는 방법(공유 볼륨, 객체 저장소). 형식은 전송 방법에 의존하지 않음
+- 파일을 ontology로 옮기는 방법. 형식은 전송 방법에 의존하지 않음
+  - 뒤에 공유 볼륨으로 정함(ops-board#24). `opsboard collect`와 파일 권한은 `docs/design/v0.1.md`의 #24 절
 - gRPC·메시징 span. `http.route`가 없어 `no_route`로 셈
 
 ## 정한 값
@@ -319,6 +320,7 @@ type Options struct {
 	From, To time.Time     // 정시, [From, To)
 	AsOf     time.Time     // 내보내는 시각. 창이 닫혔는지 판단하는 기준
 	Grace    time.Duration // 0 이상. 0은 유예 없음
+	Mode     fs.FileMode   // WriteFile만 씀. 0600, 0640, 0644. 0은 0600
 }
 
 type Summary struct {
@@ -336,6 +338,7 @@ func WriteFile(ctx context.Context, path string, s *sketch.Store, o Options) (Su
 
 - `To`가 `LastClosed`보다 늦으면 `ErrWindowOpen`. 범위를 몰래 줄이지 않음
 - `WriteFile`이 실패하면 임시 파일을 지우고 기존 파일을 그대로 둠
+- `WriteFile`은 임시 파일에 `Mode`를 `Chmod`한 뒤 이름을 바꿈. umask의 영향을 받지 않음. 전달 방법과 읽는 쪽 권한은 `docs/design/v0.1.md`의 #24 절
 
 ## 내보내기 형식 `ops-board.endpoint_window.v1`
 
@@ -404,7 +407,7 @@ func WriteFile(ctx context.Context, path string, s *sketch.Store, o Options) (Su
 | `sketch.ErrCorruptSketch` | 디코딩 실패, 매핑 불일치, 건수 불일치 | 창 시작 시각을 붙여 반환. 그 행을 건너뛰지 않음. 수집 중이면 전체 롤백 |
 | `sketch.ErrRawRoute` | `CheckRoute` 거부 | `IngestOTLP`는 오류로 끝내지 않고 `RawRoute`에 셈 |
 | `export.ErrWindowOpen` | 닫히지 않은 창을 요청 | 한 바이트도 쓰지 않음 |
-| `export.ErrBadOptions` | `Grace`가 음수, `AsOf`가 빈 값 | 한 바이트도 쓰지 않음 |
+| `export.ErrBadOptions` | `Grace`가 음수, `AsOf`가 빈 값, `WriteFile`의 `Mode`가 허용 밖 | 한 바이트도 쓰지 않음 |
 | 그 밖(읽기, 쓰기, SQLite 잠금 시간 초과, 디스크 부족, 취소) | - | 원래 오류를 `%w`로 감싸 반환, 롤백 |
 
 - 모두 `errors.Is`로 판별 가능한 변수. 오류 문구에 문서 내용·라우트·서비스 이름을 넣지 않음
