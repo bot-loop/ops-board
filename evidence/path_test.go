@@ -127,9 +127,20 @@ func TestSequential(t *testing.T) {
 		"k_minus_1":   {min: 5, spans: five[:4]},
 		"overlapping": {min: 2, spans: []Span{call("r", "a", 0, 50), call("r", "b", 10, 60), call("r", "c", 20, 70)}},
 		"pool_of_two": {min: 2, spans: []Span{call("r", "a", 0, 20), call("r", "b", 5, 25), call("r", "c", 20, 40), call("r", "d", 25, 45)}},
-		// a와 겹친 b부터 다시 센다. b~d는 a가 덮어 임계 경로 밖이다.
-		"restarts_after_overlap": {3, []Span{call("r", "a", 0, 50), call("r", "b", 10, 20), call("r", "c", 20, 30), call("r", "d", 30, 45)},
-			3, 35, false},
+		// b~d는 서로 겹치지 않지만 a가 도는 동안의 호출이라 병렬이다.
+		"under_long_call": {min: 2, spans: []Span{call("r", "a", 0, 50), call("r", "b", 10, 20), call("r", "c", 20, 30), call("r", "d", 30, 45)}},
+		// a가 끝난 뒤 시작한 d~f만 순차다. d는 a의 끝에 맞닿는다.
+		"serial_after_long_call": {3, []Span{call("r", "a", 0, 50), call("r", "b", 10, 20), call("r", "c", 20, 30),
+			call("r", "d", 50, 60), call("r", "e", 60, 70), call("r", "f", 70, 80)}, 3, 30, true},
+		// 겹쳐 나간 a, b는 세지 않고 그 뒤의 c~e만 센다.
+		"serial_after_fanout": {3, []Span{call("r", "a", 0, 10), call("r", "b", 5, 15), call("r", "c", 20, 30),
+			call("r", "d", 30, 40), call("r", "e", 40, 50)}, 3, 30, true},
+		// 뒤에서 겹치는 d, e는 세지 않는다.
+		"serial_before_fanout": {3, []Span{call("r", "a", 0, 10), call("r", "b", 10, 20), call("r", "c", 20, 30),
+			call("r", "d", 30, 50), call("r", "e", 35, 45)}, 3, 30, true},
+		// 사이에 낀 병렬 호출은 구간을 끊는다.
+		"fanout_splits_run": {3, []Span{call("r", "a", 0, 10), call("r", "b", 10, 20), call("r", "c", 20, 40),
+			call("r", "d", 25, 35), call("r", "e", 40, 50), call("r", "f", 50, 60)}, 0, 0, false},
 		"internal_between": {2, []Span{sp("r", "i", 0, 100), call("i", "a", 0, 10), call("r", "b", 100, 130)}, 2, 40, true},
 		"stops_at_server_span": {min: 2, spans: []Span{{ID: "s", ParentID: "r", Kind: KindServer, Start: 0, End: 100},
 			call("s", "a", 0, 10), call("s", "b", 20, 30)}},

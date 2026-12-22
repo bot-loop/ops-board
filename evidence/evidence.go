@@ -46,7 +46,7 @@ const (
 // Span은 trace의 span 하나다.
 type Span struct {
 	ID, ParentID        string // 16진 소문자. 루트의 ParentID는 빈 문자열
-	Service, Name, Peer string // Name과 Peer는 Mask를 거친 값
+	Service, Name, Peer string // 셋 다 Mask를 거친 값
 	Kind                Kind   // server, client, 그 밖
 	Start, End          int64  // 유닉스 나노초
 }

@@ -93,7 +93,7 @@ func Critical(spans []Span, rootID string) (CriticalPath, error) {
 	return path, nil
 }
 
-// SequentialCalls는 같은 대상을 차례로 부른 가장 긴 구간이다.
+// SequentialCalls는 같은 대상을 한 번에 하나씩 차례로 부른 가장 긴 구간이다.
 type SequentialCalls struct {
 	Service, Name, Peer string
 	Calls               int
@@ -110,7 +110,7 @@ func compareTarget(a, b target) int {
 	return cmp.Or(cmp.Compare(a.service, b.service), cmp.Compare(a.peer, b.peer), cmp.Compare(a.name, b.name))
 }
 
-// Sequential은 루트 아래의 CLIENT span을 대상별로 묶어, 앞 호출이 끝난 뒤 시작한 호출이
+// Sequential은 루트 아래의 CLIENT span을 대상별로 묶어, 같은 대상의 다른 호출과 겹치지 않은 호출이
 // min개 이상 이어진 대상을 돌려준다. 다른 SERVER span 아래는 보지 않는다. 합이 큰 순서다.
 func Sequential(spans []Span, rootID string, path CriticalPath, min int) []SequentialCalls {
 	t := newTree(spans, rootID)
@@ -141,9 +141,14 @@ func Sequential(spans []Span, rootID string, path CriticalPath, min int) []Seque
 		})
 		var best []Span
 		first := 0
-		for i := range group {
-			if i > 0 && group[i].Start < group[i-1].End {
-				first = i
+		var ended int64 // 앞 호출들이 모두 끝난 시각
+		for i, s := range group {
+			// 시작 순이라, 뒤 호출과 겹치는지는 바로 다음 것만 보면 된다.
+			overlaps := (i > 0 && s.Start < ended) || (i+1 < len(group) && group[i+1].Start < s.End)
+			ended = max(ended, s.End)
+			if overlaps {
+				first = i + 1
+				continue
 			}
 			if i+1-first > len(best) {
 				best = group[first : i+1]

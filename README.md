@@ -365,6 +365,9 @@ go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --da
 - 표본: 가장 최근 느린 날의 업무 시간대에서 `levels_ms[0]` 이상인 요청을 찾아 그날 p50에 가까운 순으로 고름. 없으면 앞선 느린 날(최대 3일)
 - `status`: `ok`, `no_sample`, `unavailable`(`reason` 있음), `skipped`(`max_candidates` 밖), `not_requested`
 - 조회에 실패해도 후보는 내고 종료 코드는 그대로 0. 경고는 stderr
+- 후보 3개에서 연달아 실패하면 남은 후보는 조회하지 않고 `reason`을 `aborted`로 냄
+- 상태를 저장한 뒤 근거를 읽다가 `--timeout`에 닿으면 남은 후보의 `reason`을 `timeout`으로 두고 결과를 냄. 종료 코드 0, 실행 기록은 `timeout`
+- 순차 호출은 같은 대상의 다른 호출과 겹치지 않은 호출만 셈
 - 환경 변수 `OPSBOARD_TEMPO_TOKEN`: 있으면 `Authorization: Bearer`로 보냄. 이때 주소는 `https`나 `127.0.0.1`만 받음
 - 계약은 `docs/design/v0.1.md`의 #5 절
 
@@ -619,7 +622,9 @@ go test -race ./...
 - `evidence`: 합성 trace와 가짜 Tempo 서버로 임계 경로, 순차 호출, ID 형식, 토큰·응답 상한·이름 가리기를 `go test -race`로 확인함
 - 로컬 스택의 Tempo 3.1.2에서 데모 `/orders/{id}` trace 하나를 읽어 `GET /stock/{id}` 순차 호출 6회가 임계 경로에 있는 것을 확인함. 만든 과거 자료가 없어 `opsboard candidates --tempo`를 실제 Tempo에 붙여 보지는 못함
 - 표본 수 등 `evidence`의 값은 가정값. 잘린 trace(`PARTIAL`) 응답, 여러 서비스에 걸친 trace의 시계 차이, 대용량 Tempo의 검색 시간은 확인하지 못함
-- Tempo가 응답하지 않으면 후보마다 30초를 기다려, 후보 20개면 `--timeout` 기본값 10분에 닿아 종료 코드 1이 됨
+- Tempo 무응답 때의 중단과 `--timeout` 처리는 가짜 Tempo로 확인함. 요청 제한 시간은 테스트에서 100ms로 줄였고, 실제 30초로 세 후보를 기다리는 실행은 하지 않음
+- 연속 실패 중단은 `candidates`에만 있음. `cache-cost`는 Tempo가 응답하지 않으면 접두사마다 30초를 기다림
+- 응답은 하지만 느린 Tempo는 중단하지 않음. `--timeout`까지 읽고 남은 후보는 `timeout`
 - `cache-cost`: 합성 span으로 순위, 시간대별 합, 적중 없는 창, 음수, 접두사 거부와 상한, v1 파일 올리기를 `go test -race`로 확인함
 - 로컬 스택에서 데모 부하 30초를 `spans.jsonl`로 받아 임시 코드로 `sketch`에 넣고 `cache-cost --tempo`를 실행함. `item:` 적중 28, 미스 9, 표본 3건 모두 임계 경로 위. 닫힌 창을 기다리지 않으려고 사본에서 시계를 2시간 앞으로 둠
 - 실제 서비스에는 `opsboard.cache.*` 속성을 내는 계측이 없음. 붙이기 전까지 데모와 합성 span으로만 확인

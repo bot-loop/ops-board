@@ -17,6 +17,7 @@ import (
 	"github.com/bot-loop/ops-board/candidate"
 	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/export"
+	"github.com/bot-loop/ops-board/internal/backend"
 	"github.com/bot-loop/ops-board/rules"
 	"github.com/bot-loop/ops-board/runrecord"
 	"github.com/bot-loop/ops-board/sketch"
@@ -201,7 +202,7 @@ func judgeCandidates(ctx context.Context, o candidatesOptions, p candidatesPlan,
 	if err != nil {
 		return fail(exitFail, err)
 	}
-	res := outcome{code: exitOK, body: body}
+	res := outcome{code: exitOK, body: body, timedOut: errors.Is(ctx.Err(), context.DeadlineExceeded)}
 	res.counts, res.fingerprints = summarizeCandidates(out)
 	if !report.Collected {
 		res.code = exitUndecidable
@@ -249,9 +250,17 @@ func applyState(ctx context.Context, path string, rule rules.Slow, report rules.
 	return store.Apply(ctx, candidate.Evaluation{RuleID: rule.ID, RuleVersion: rule.Version, Report: report, Known: known}, now)
 }
 
+// Tempo 조회가 이만큼의 후보에서 연달아 실패하면 남은 후보는 조회하지 않는다.
+const maxEvidenceFailures = 3
+
+// 연속 실패 때문에 조회하지 않은 후보의 reason이다.
+const reasonAborted = "aborted"
+
 // attachEvidence는 출력 순서로 max_candidates개까지 근거를 붙인다. src가 nil이면 조회하지 않는다.
-// 조회 실패는 경고로 남기고 후보를 그대로 낸다. 전체 시간 제한을 넘긴 것만 오류다.
+// 조회 실패, 연속 실패에 따른 중단, 전체 시간 제한은 unavailable과 경고로 남기고 후보를 그대로 낸다.
+// 상태 저장소는 이미 갱신한 뒤라, 조회 때문에 결과를 버리면 저장한 후보가 결과에 없게 된다.
 func attachEvidence(ctx context.Context, src evidence.Source, rule rules.Slow, list []outputEndpoint, stderr io.Writer) error {
+	failures := 0
 	for i := range list {
 		c := &list[i]
 		switch {
@@ -261,18 +270,23 @@ func attachEvidence(ctx context.Context, src evidence.Source, rule rules.Slow, l
 		case i >= rule.Evidence.MaxCandidates:
 			c.Evidence.Status = evidence.StatusSkipped
 			continue
+		case ctx.Err() != nil:
+			c.Evidence = evidence.Evidence{Status: evidence.StatusUnavailable, Reason: backend.ReasonTimeout}
+		case failures >= maxEvidenceFailures:
+			c.Evidence = evidence.Evidence{Status: evidence.StatusUnavailable, Reason: reasonAborted}
+		default:
+			req, err := evidenceRequest(rule, *c)
+			if err != nil {
+				return err
+			}
+			c.Evidence = evidence.Collect(ctx, src, req)
 		}
-		req, err := evidenceRequest(rule, *c)
-		if err != nil {
-			return err
+		if c.Evidence.Status != evidence.StatusUnavailable {
+			failures = 0
+			continue
 		}
-		c.Evidence = evidence.Collect(ctx, src, req)
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("근거 조회 중단: %w", err)
-		}
-		if c.Evidence.Status == evidence.StatusUnavailable {
-			_, _ = fmt.Fprintf(stderr, "경고: %s의 근거를 붙이지 못함: %s\n", c.ID, c.Evidence.Reason)
-		}
+		failures++
+		_, _ = fmt.Fprintf(stderr, "경고: %s의 근거를 붙이지 못함: %s\n", c.ID, c.Evidence.Reason)
 	}
 	return nil
 }

@@ -218,6 +218,6 @@ func convert(service string, sp otlp.Span) (Span, bool, error) {
 			break
 		}
 	}
-	return Span{ID: id, ParentID: parent, Service: service, Name: Mask(string(sp.Name)), Peer: Mask(peer),
+	return Span{ID: id, ParentID: parent, Service: Mask(service), Name: Mask(string(sp.Name)), Peer: Mask(peer),
 		Kind: kind, Start: start, End: end}, true, nil
 }

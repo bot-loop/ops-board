@@ -151,7 +151,8 @@ func TestSpanStatus(t *testing.T) {
 		status string
 	}{
 		"undecidable": {empty, args(empty, "2026-12-21"), exitUndecidable, "undecidable"},
-		"timeout":     {full, args(full, "latest", "--tempo", tempo, "--timeout", "2s"), exitFail, "timeout"},
+		// 상태를 저장한 뒤의 시간 초과는 결과를 내고, 기록에는 timeout으로 남긴다.
+		"timeout": {full, args(full, "latest", "--tempo", tempo, "--timeout", "2s"), exitOK, "timeout"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := runAt(t, now, c.args...)

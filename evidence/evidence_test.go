@@ -144,7 +144,7 @@ func TestCollectMasksNames(t *testing.T) {
 		return `{"spanId":"` + id + `","parentSpanId":"` + parent + `","name":"` + name + `","kind":3,"startTimeUnixNano":"` + start +
 			`","endTimeUnixNano":"` + end + `","attributes":[{"key":"server.address","value":{"stringValue":"` + peer + `"}}]}`
 	}
-	body := `{"trace":{"resourceSpans":[{"scopeSpans":[{"spans":[` +
+	body := `{"trace":{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"shop-54321"}}]},"scopeSpans":[{"spans":[` +
 		span("00f067aa0ba902b7", "", "GET /x", "", "1", "400") + "," +
 		span("1000000000000001", "00f067aa0ba902b7", "GET /stock/12345", "me@example.com", "10", "20") + "," +
 		span("1000000000000002", "00f067aa0ba902b7", "GET /stock/67890", "you@example.com", "20", "30") + `]}]}]}}`
@@ -161,10 +161,13 @@ func TestCollectMasksNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range []string{"12345", "67890", "example.com"} {
+	for _, raw := range []string{"12345", "67890", "54321", "example.com"} {
 		if strings.Contains(string(b), raw) {
 			t.Errorf("%s가 남음: %s", raw, b)
 		}
+	}
+	if got.Samples[0].TopSpans[0].Service != "shop-*" || got.Samples[0].Sequential[0].Service != "shop-*" {
+		t.Errorf("service = %s", b)
 	}
 	// 가린 이름으로 묶으므로 두 호출이 같은 대상이다.
 	if got.Status != StatusOK || len(got.Samples[0].Sequential) != 1 || got.Samples[0].Sequential[0].Calls != 2 {
