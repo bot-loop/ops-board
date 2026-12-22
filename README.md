@@ -533,9 +533,11 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `propose issue`, `propose block`, `log-errors`, `report`, `block-report`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
-- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`, `propose issue`, `propose block`). span을 못 남기면 결과를 내지 않고 종료 코드 4
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 검증과 `--spans-out` 열기 → 결과 쓰기 → span 저장 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`, `propose issue`, `propose block`)
+- span 검증에 걸리거나 파일을 열지 못하면 결과를 내지 않고 종료 코드 4. 결과를 쓴 뒤 span 줄을 붙이지 못하면(디스크 가득 참 등) 결과는 이미 나간 상태이고 종료 코드 4이며 표시와 제출은 하지 않음
 - 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
-- 결과 쓰기에서 실패하면 종료 코드는 4지만 span은 이미 `success`나 `undecidable`로 남아 있음
+- 결과 쓰기에 실패하면 종료 코드 4이고 span은 `failure`. `bot.output_ref`와 `bot.proposed_action`은 넣지 않고, 수와 지문은 이미 반영한 판정이라 남김. 닫힌 파이프(SIGPIPE)도 같음
+- 표시와 제안 문서 제출의 실패는 span을 남긴 뒤라 종료 코드 4여도 span은 `success`나 `undecidable`
 - `state` 명령은 span 대신 상태 파일의 `candidate_event`에, `vote`는 알림 저장소의 `vote_event`에 남음
 - 서비스 이름, 라우트, span 이름, 오류 문구는 span에 넣지 않음
 

@@ -36,11 +36,13 @@ type outcome struct {
 	counts       map[string]int64
 	fingerprints []string
 	proposed     *record.ProposedAction
-	after        func(context.Context) error // 결과를 쓴 뒤 실행. nil이면 없음
+	after        func(context.Context) error // 결과를 쓰고 기록한 뒤 실행. nil이면 없음
 	timedOut     bool                        // 시간 상한에 닿았지만 결과는 냄
 }
 
-// recorded는 job을 실행하고, 실행 기록을 남긴 뒤에만 결과를 쓴다. job이 실패해도 기록은 남긴다.
+// recorded는 job을 실행해 결과를 쓰고, 쓰기까지의 성패를 실행 기록에 남긴다. job이나 결과 쓰기가 실패해도 기록은 남긴다.
+// 기록 파일은 결과보다 먼저 연다. 검증에 걸리거나 열지 못하면 결과를 내지 않는다.
+// after는 결과를 쓰고 기록까지 남긴 뒤에만 부른다.
 func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string, job func(context.Context) (outcome, error)) int {
 	start := e.Now()
 	res, err := job(ctx)
@@ -55,20 +57,40 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 		r.OutputRef = fmt.Sprintf("sha256:%x", sha256.Sum256(res.body))
 		r.Counts, r.Fingerprints, r.Proposed = res.counts, res.fingerprints, res.proposed
 	}
+	recordFailed := func(err error) int {
+		_, _ = fmt.Fprintf(e.Stderr, "실행 기록: %v\n", err)
+		return exitRecord
+	}
 
 	span, spanErr := runrecord.Span(r)
-	if spanErr == nil {
-		spanErr = runrecord.Append(spansOut, span)
-	}
 	if spanErr != nil {
-		_, _ = fmt.Fprintf(e.Stderr, "실행 기록: %v\n", spanErr)
-		return exitRecord
+		return recordFailed(spanErr)
+	}
+	spanFile, spanErr := runrecord.Open(spansOut)
+	if spanErr != nil {
+		return recordFailed(spanErr)
+	}
+	var writeErr error
+	if err == nil {
+		writeErr = write(out, res.body, resultFileMode, e.Stdout)
+	}
+	if writeErr != nil {
+		_, _ = fmt.Fprintln(e.Stderr, writeErr)
+		r.Status = "failure"
+		// 결과가 나가지 않았고 after도 부르지 않으므로 결과 해시와 제안은 남기지 않는다.
+		r.OutputRef, r.Proposed = "", nil
+		span, spanErr = runrecord.Span(r)
+	}
+	if spanErr == nil {
+		spanErr = runrecord.Append(spanFile, span)
+	}
+	if spanErr = errors.Join(spanErr, spanFile.Close()); spanErr != nil {
+		return recordFailed(spanErr)
 	}
 	if err != nil {
 		return res.code
 	}
-	if err := write(out, res.body, resultFileMode, e.Stdout); err != nil {
-		_, _ = fmt.Fprintln(e.Stderr, err)
+	if writeErr != nil {
 		return exitRecord
 	}
 	if res.after != nil {
