@@ -654,3 +654,33 @@ func TestPruneKeepsLastCollectRun(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestOpenReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	at := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	if err := openAt(t, path, DefaultConfig()).MarkCollected(t.Context(), at); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenReadOnly(t.Context(), path, DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if n, last, err := s.CollectRuns(t.Context(), at, at.Add(time.Hour)); err != nil || n != 1 || !last.Equal(at) {
+		t.Error(n, last, err)
+	}
+	if _, err := s.Snapshot(t.Context(), at, at.Add(time.Hour)); err != nil {
+		t.Error(err)
+	}
+	if err := s.MarkCollected(t.Context(), at.Add(time.Minute)); err == nil {
+		t.Error("쓰기 성공")
+	}
+	other := DefaultConfig()
+	other.RelativeAccuracy = 0.05
+	if _, err := OpenReadOnly(t.Context(), path, other); !errors.Is(err, ErrAccuracyMismatch) {
+		t.Errorf("상대 오차: %v", err)
+	}
+	if _, err := OpenReadOnly(t.Context(), v1(t), DefaultConfig()); !errors.Is(err, ErrSchemaVersion) {
+		t.Errorf("옛 스키마: %v", err)
+	}
+}

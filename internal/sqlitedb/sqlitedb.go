@@ -51,6 +51,33 @@ func Open(ctx context.Context, path string, steps []string, check func(ctx conte
 	return db, nil
 }
 
+// OpenReadOnly는 있는 파일을 읽기 전용으로 연다. 파일을 만들지 않고 스키마를 올리지 않는다.
+// user_version이 version과 다르면 ErrSchema다.
+func OpenReadOnly(ctx context.Context, path string, version int) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("sqlitedb: 경로 해석: %w", err)
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	dsn := url.URL{Scheme: "file", Path: abs, RawQuery: q.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, fmt.Errorf("sqlitedb: 저장소 열기: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	var got int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&got); err != nil {
+		return nil, errors.Join(fmt.Errorf("sqlitedb: %s 읽기: %w", abs, err), db.Close())
+	}
+	if got != version {
+		return nil, errors.Join(fmt.Errorf("%w: user_version %d, 필요 %d. 쓰는 명령을 한 번 실행해야 함", ErrSchema, got, version), db.Close())
+	}
+	return db, nil
+}
+
 // migrate는 스키마를 만들거나 대조한 뒤에 WAL로 바꾼다.
 func migrate(ctx context.Context, db *sql.DB, steps []string, check func(context.Context, *sql.Tx, bool) error) error {
 	tx, err := db.BeginTx(ctx, nil)

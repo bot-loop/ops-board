@@ -262,3 +262,35 @@ func TestOpenUpgradesSchema1(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+func TestOpenReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	w, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	observeAt(t, w, 0, Firing, Page)
+	s, err := OpenReadOnly(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got := occurrences(t, s); len(got) != 1 || got[0].Severity != Page {
+		t.Errorf("%+v", got)
+	}
+	if err := s.Observe(t.Context(), []Signal{signal(OK, "")}, at.Add(time.Hour)); err == nil {
+		t.Error("쓰기 성공")
+	}
+	old := filepath.Join(t.TempDir(), "old.db")
+	db, err := sqlitedb.Open(t.Context(), old, []string{schemaSQL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(t.Context(), old); !errors.Is(err, ErrSchema) {
+		t.Errorf("옛 스키마: %v", err)
+	}
+}

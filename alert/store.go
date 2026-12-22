@@ -22,9 +22,22 @@ var schemaV2SQL string
 // Store는 알림 SQLite 파일 하나다.
 type Store struct{ db *sql.DB }
 
+// steps의 위치 i는 user_version i를 i+1로 올린다.
+var steps = []string{schemaSQL, schemaV2SQL}
+
 // Open은 파일이 없으면 만든다.
 func Open(ctx context.Context, path string) (*Store, error) {
-	db, err := sqlitedb.Open(ctx, path, []string{schemaSQL, schemaV2SQL}, nil)
+	db, err := sqlitedb.Open(ctx, path, steps, nil)
+	return opened(db, err)
+}
+
+// OpenReadOnly는 있는 파일을 읽기 전용으로 연다. 스키마 버전이 다르면 ErrSchema다.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	db, err := sqlitedb.OpenReadOnly(ctx, path, len(steps))
+	return opened(db, err)
+}
+
+func opened(db *sql.DB, err error) (*Store, error) {
 	switch {
 	case errors.Is(err, sqlitedb.ErrSchema):
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)

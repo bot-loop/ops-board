@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/bot-loop/ops-board/internal/loopback"
 )
 
 const (
@@ -149,15 +149,8 @@ func inRange(name string, v, lo, hi int) error {
 
 // CheckLoopback은 호스트가 127.0.0.1이고 포트가 있는 주소만 통과시킨다.
 func CheckLoopback(hostport string) error {
-	host, port, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return fmt.Errorf("scenario: 주소 %q: %w", hostport, err)
-	}
-	if host != "127.0.0.1" {
-		return fmt.Errorf("scenario: 주소 %q: 호스트는 127.0.0.1만 허용", hostport)
-	}
-	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-		return fmt.Errorf("scenario: 주소 %q: 포트 번호가 필요함", hostport)
+	if err := loopback.Check(hostport); err != nil {
+		return fmt.Errorf("scenario: %w", err)
 	}
 	return nil
 }

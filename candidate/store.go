@@ -21,6 +21,9 @@ var schemaSQL string
 //go:embed schema_v2.sql
 var schemaV2SQL string
 
+// steps의 위치 i는 user_version i를 i+1로 올린다.
+var steps = []string{schemaSQL, schemaV2SQL}
+
 const (
 	maxNameBytes     = 200 // --by, --ref
 	maxReasonBytes   = 500
@@ -95,9 +98,26 @@ type Store struct{ db *sql.DB }
 
 // Open은 파일이 없으면 만든다. 후보 저장소가 아닌 파일은 고치지 않고 sqlitedb.ErrSchema를 돌려준다.
 func Open(ctx context.Context, path string) (*Store, error) {
-	db, err := sqlitedb.Open(ctx, path, []string{schemaSQL, schemaV2SQL}, checkTables)
+	db, err := sqlitedb.Open(ctx, path, steps, checkTables)
 	if err != nil {
 		return nil, fmt.Errorf("candidate: 저장소 열기: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// OpenReadOnly는 있는 파일을 읽기 전용으로 연다. 후보 저장소가 아니거나 스키마 버전이 다르면 sqlitedb.ErrSchema다.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	db, err := sqlitedb.OpenReadOnly(ctx, path, len(steps))
+	if err != nil {
+		return nil, fmt.Errorf("candidate: 저장소 열기: %w", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("candidate: 트랜잭션 시작: %w", err), db.Close())
+	}
+	err = checkTables(ctx, tx, false)
+	if err = errors.Join(err, tx.Rollback()); err != nil {
+		return nil, errors.Join(fmt.Errorf("candidate: 저장소 열기: %w", err), db.Close())
 	}
 	return &Store{db: db}, nil
 }
@@ -230,6 +250,38 @@ func (s *Store) List(ctx context.Context, states ...State) ([]Record, error) {
 		return all, err
 	}
 	return slices.DeleteFunc(all, func(r Record) bool { return !slices.Contains(states, r.State) }), nil
+}
+
+// Event는 상태 변경 이력 한 줄이다. 없는 칸은 빈 문자열이다.
+type Event struct {
+	At                   time.Time
+	Date                 string
+	From, To             State
+	Cause, Actor, Detail string
+}
+
+// History는 후보 하나의 이력을 쌓인 순서로 돌려준다.
+func (s *Store) History(ctx context.Context, fp string) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT at, COALESCE(date, ''), COALESCE(from_state, ''), to_state, cause,
+		COALESCE(actor, ''), COALESCE(detail, '') FROM candidate_event WHERE fingerprint = ? ORDER BY id`, fp)
+	if err != nil {
+		return nil, fmt.Errorf("candidate: 이력 읽기: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Event
+	for rows.Next() {
+		var ev Event
+		var at int64
+		if err := rows.Scan(&at, &ev.Date, &ev.From, &ev.To, &ev.Cause, &ev.Actor, &ev.Detail); err != nil {
+			return nil, fmt.Errorf("candidate: 이력 읽기: %w", err)
+		}
+		ev.At = time.Unix(at, 0).UTC()
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("candidate: 이력 읽기: %w", err)
+	}
+	return out, nil
 }
 
 func checkText(name, v string, limit int) error {

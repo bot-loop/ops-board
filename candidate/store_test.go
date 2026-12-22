@@ -246,3 +246,44 @@ func TestResolveRecordsDateAndHistory(t *testing.T) {
 		t.Error(from, to, actor, detail)
 	}
 }
+
+func TestOpenReadOnlyAndHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	w := openAt(t, path)
+	fp := apply(t, w, one(d1, rules.Satisfied), now)[0].Fingerprint
+	later := now.Add(time.Hour)
+	if err := w.Resolve(t.Context(), fp, "kim", "고침", later); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenReadOnly(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	got, err := s.History(t.Context(), fp)
+	if err != nil || len(got) != 2 {
+		t.Fatal(got, err)
+	}
+	want := Event{At: later.UTC().Truncate(time.Second), From: StateOpen, To: StateResolved, Cause: causeHuman, Actor: "kim", Detail: "고침"}
+	if got[0].From != "" || got[0].To != StateOpen || got[0].Date != d1 || got[1] != want {
+		t.Errorf("%+v", got)
+	}
+	if got, err := s.History(t.Context(), strings.Repeat("0", 64)); err != nil || len(got) != 0 {
+		t.Error(got, err)
+	}
+	if err := s.Reopen(t.Context(), fp, "kim", "r", later); err == nil {
+		t.Error("쓰기 성공")
+	}
+	// sketch 저장소는 user_version이 다르다. 알림 저장소는 같아 표를 봐야 가른다.
+	foreign := filepath.Join(t.TempDir(), "f.db")
+	db, err := sqlitedb.Open(t.Context(), foreign, []string{"CREATE TABLE a (v)", "CREATE TABLE b (v)"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(t.Context(), foreign); !errors.Is(err, sqlitedb.ErrSchema) {
+		t.Errorf("다른 저장소: %v", err)
+	}
+}
