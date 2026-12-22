@@ -29,13 +29,15 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `collect`, `collect-check`, `candidates`, `cache-cost`, `state`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
-| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
+| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
 | `alert/` | 알림 지문, 발생, 내보낸 기록의 SQLite 저장 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성, 검사, JSON Lines 저장 | 있음 |
+| `metrics/` | Prometheus 즉시 조회와 식 만들기 | 있음 |
+| `internal/backend/` | 관측 백엔드의 읽기 전용 HTTP 조회 | 있음 |
 | `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
 | `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
 | `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 있음 |
@@ -167,6 +169,36 @@ cron 예. `collect`(매시 6분) 뒤에 실행.
 16 * * * * /usr/local/bin/opsboard collect-check --db /var/lib/ops-board/sketch.db --rules /etc/ops-board/collect.yaml --alerts-db /var/lib/ops-board/alerts.db --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal
 ```
 
+## SLO 번레이트 알림
+
+```sh
+go run ./cmd/opsboard burn --prometheus http://127.0.0.1:20090 --rules rules/burn.yaml --alerts-db out/alerts.db \
+  --bot-version 0.1.0 --trigger human --data-scope internal [--out out/burn.json]
+```
+
+| 판정 | 조건 | 알림 |
+|---|---|---|
+| `page` | page 창 쌍(1h/5m 14.4배, 6h/30m 6배) 가운데 하나에서 두 창이 모두 배수를 넘음 | page |
+| `stopped` | 최근 1시간의 요청이 0이거나 시계열이 없고, 7일 전 같은 창에 `min_requests` 이상 | page |
+| `ticket` | ticket 창 쌍(72h/6h 1배)에서 두 창이 모두 배수를 넘음 | ticket |
+| `low_traffic` | 걸린 쌍이 없고, 긴 창의 요청이 `min_requests`보다 적어 건너뛴 쌍이 있음 | 앞 상태 유지 |
+| `no_data` | 전체 요청의 시계열이 어디에도 없거나, 요청이 있는 창에 `good`의 시계열이 없음 | 앞 상태 유지 |
+| `ok` | 나머지 | 해소 |
+
+- 위에서부터 먼저 맞는 것 하나. SLO, 창 쌍, 배수, 요청 하한은 `rules/burn.yaml`. 사람이 PR로 바꿈
+- 조회는 코드가 만든 `sum(increase(...))`만 `GET /api/v1/query`로 보냄. 규칙 파일에 PromQL을 적지 않음
+- 히스토그램의 `le`는 지표에 있는 문자열 그대로 적음. 로컬 스택은 `1000.0`이고 `1000`은 빈 결과
+- 창의 `state`는 `exceeded`, `within`, `low_traffic`, `no_data`. 나쁜 요청 수를 모르는 창의 `long_bad`, `long_burn`, `short_burn`은 `null`
+- 조회가 하나라도 실패하면 결과를 내지 않고 알림 상태도 바꾸지 않음
+- 종료 코드: 0 판정 완료(알림이 있어도 0), 1 조회나 저장소 실패, 2 인자·규칙 파일 오류, 3 `no_data`가 하나라도 있음(결과와 다른 SLO의 알림은 냄), 4 실행 기록·결과·알림 표시 저장 실패
+- 환경 변수 `OPSBOARD_PROMETHEUS_TOKEN`: 있으면 `Authorization: Bearer`로 보냄. 이때 주소는 `https`나 `127.0.0.1`만 받음
+- Prometheus의 자료가 72시간보다 짧으면 있는 만큼으로 계산함. 새로 켠 Prometheus의 ticket 쌍은 짧은 기간의 값
+- 예약 실행은 봇 정의의 `schedule` 트리거(bot-loop/bot-runtime#31)가 맡음. 그전에 손으로 걸 때의 cron 예(매분)
+
+```cron
+* * * * * /usr/local/bin/opsboard burn --prometheus http://127.0.0.1:20090 --rules /etc/ops-board/burn.yaml --alerts-db /var/lib/ops-board/alerts.db --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal >/dev/null
+```
+
 ## 늘 느린 엔드포인트 후보
 
 ```sh
@@ -219,10 +251,10 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 
 ## 실행 기록
 
-`collect`, `collect-check`, `candidates`, `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`burn`, `collect`, `collect-check`, `candidates`, `cache-cost`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
-- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`collect-check`). span을 못 남기면 결과를 내지 않고 종료 코드 4
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`). span을 못 남기면 결과를 내지 않고 종료 코드 4
 - 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
 - 결과 쓰기에서 실패하면 종료 코드는 4지만 span은 이미 `success`나 `undecidable`로 남아 있음
 - `state` 명령은 span 대신 상태 파일의 `candidate_event`에 남음
@@ -232,13 +264,13 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`. 다시 실행해도 같은 값 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`. 다시 실행해도 같은 값 |
 | `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5 포함) |
-| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
+| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `collect`, `collect-check`, `candidates`, `cache-cost` |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.command` | `burn`, `collect`, `collect-check`, `candidates`, `cache-cost` |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(음소거 조회가 붙기 전까지 0). `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -315,4 +347,9 @@ go test -race ./...
 - 접두사 수 상한 500·50은 가정값
 - `collect-check`, `alert`: 합성 span과 고정 시각으로 멈춤과 정상 0건 구분, 시간대 경계, 알림 1회·심각도 상향, 결과 쓰기 실패 뒤 재발송을 `go test -race`로 확인함
 - `rules/collect.yaml`의 값은 가정값. 실제 `collect` 주기 실행에 붙여 보지 않았고, cron 예도 실행하지 않음
+- `burn`, `metrics`, `internal/backend`: 가짜 Prometheus로 창 하나만·둘 다 넘는 경우, 경계, 완전 정지, 조회 실패와 `no_data`에서 알림 유지, 토큰·리다이렉트·응답 상한을 `go test -race`로 확인함
+- 로컬 스택의 Prometheus 3.17.0에 데모 부하 180초(5rps)를 주고 `burn`을 실행해 `demo-shop-latency`가 `page`(번레이트 25), 다시 실행하면 알림 0건임을 확인함. 부하를 멈춘 뒤 `stopped`의 창을 1분, 비교 시점을 3분 앞으로 줄인 사본 규칙에서 `stopped`를 확인함
+- 7일 전 자료가 있는 상태의 `stopped`, 오류가 있는 SLO, 데모 밖 서비스의 지표 이름과 목표값은 확인하지 못함. `objective`, `min_requests`, 데모 SLO 두 개는 가정값
+- 0부터 시작하지 않는 오류 시계열은 `increase`가 첫 표본 앞의 증가를 세지 못함
+- `burn`은 SLO마다 조회 11번을 차례로 보냄. 부하가 큰 개발 기기의 로컬 스택에서 SLO 2개 실행이 18~28초였고 한 번은 조회 시간 상한(30초)에 걸려 종료 코드 1. 운영 Prometheus의 조회 시간은 재지 않음. 매분 실행 전에 확인 필요
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

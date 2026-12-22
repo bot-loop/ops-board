@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bot-loop/ops-board/internal/backend"
 	"github.com/bot-loop/ops-board/sketch"
 )
 
@@ -19,26 +20,19 @@ const (
 )
 
 var (
-	ErrBackend       = errors.New("evidence: trace 저장소 조회 실패")
+	ErrBackend       = backend.ErrBackend
 	ErrTraceNotFound = errors.New("evidence: 없는 trace")
 	ErrBadTrace      = errors.New("evidence: 루트 span이 없거나 길이가 0")
 )
 
-// 조회 실패의 코드다. 200 밖 응답은 http_<상태 코드>다.
+// 이 패키지가 쓰는 조회 실패의 코드다.
 const (
-	reasonTimeout     = "timeout"
-	reasonConnect     = "connect"
-	reasonBadResponse = "bad_response"
-	reasonTooLarge    = "too_large"
+	reasonTimeout     = backend.ReasonTimeout
+	reasonBadResponse = backend.ReasonBadResponse
 )
 
-// BackendError는 ErrBackend의 원인 코드다. 주소, 토큰, 응답 본문을 담지 않는다.
-type BackendError struct{ Reason string }
-
-func (e *BackendError) Error() string { return ErrBackend.Error() + ": " + e.Reason }
-
-// Is는 errors.Is(err, ErrBackend)를 만족시킨다.
-func (e *BackendError) Is(target error) bool { return target == ErrBackend }
+// BackendError는 ErrBackend의 원인 코드다.
+type BackendError = backend.Error
 
 // Kind는 span 종류다.
 type Kind int
