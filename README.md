@@ -29,10 +29,12 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `candidates`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `candidates`, `state`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
+| `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
+| `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
 | `evidence/` | 임계 경로, 순차 호출, 캐시 미스 비용 | 계획 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
 | `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
@@ -102,14 +104,44 @@ docker compose -f local/compose.yaml down -v
 ## 늘 느린 엔드포인트 후보
 
 ```sh
-go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest [--known known.json] [--out out/candidates.json]
+go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest --state-db out/candidates.db [--known known.json] [--out out/candidates.json]
 ```
 
 - 문턱값은 `rules/slow.yaml`. 사람이 PR로 바꿈
 - `--db`는 `sketch`로 만든 파일. 없는 경로는 만들지 않고 종료 코드 1
-- `--known`은 이미 이슈가 있는 엔드포인트 목록(`ops-board.known_issues.v1`). 걸린 곳은 `excluded`에 남음
-- 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄). `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
+- `--state-db`는 후보 상태 파일. 없으면 만듦. `--db`와 다른 파일이어야 함
+- `candidates`에는 규칙을 만족한 `open` 후보만 남음. `fingerprint`, `state`, `new`, `returned`, `return_count`가 붙음
+- `--known`은 이미 이슈가 있는 엔드포인트 목록(`ops-board.known_issues.v1`). 걸린 후보는 `issued`가 됨
+- `issued`, `suppressed` 후보는 `excluded`에 `reason`과 함께 남음
+- 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류나 마지막 판정보다 이른 날짜, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄). `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
 - 판정 규칙과 출력 형식은 `docs/design/v0.1.md`의 #3 절
+
+## 후보 상태
+
+- 지문: 규칙 id, 서비스, 메서드, 라우트의 SHA-256. 규칙의 문턱값을 고쳐도 같은 후보
+
+| 상태 | 뜻 | 바꾸는 쪽 |
+|---|---|---|
+| `open` | 아직 사람이 보지 않았거나 결정하지 않음 | 규칙 판정, `reopen` |
+| `suppressed` | 사람이 거절함. 누가, 왜, 언제까지(최대 180일)인지가 필수 | `suppress` |
+| `issued` | 이슈나 이슈 제안이 있음 | `issued`, `--known` |
+| `resolved` | 규칙을 만족하지 않게 됨 | 규칙 판정, `resolve` |
+
+- `resolved` 후보가 다시 규칙을 만족하면 `open`이 되고 `return_count`가 1 늘어남
+- 자료가 부족해 판정하지 못한 날은 상태를 바꾸지 않음
+- 거절 기한이 지나면 다음 판정에서 `open`으로 돌아옴
+
+```sh
+go run ./cmd/opsboard state list --state-db out/candidates.db [--state open]
+go run ./cmd/opsboard state suppress --state-db out/candidates.db --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
+go run ./cmd/opsboard state issued   --state-db out/candidates.db --fingerprint <지문> --by <누구> --ref <참조>
+go run ./cmd/opsboard state resolve  --state-db out/candidates.db --fingerprint <지문> --by <누구> --reason <이유>
+go run ./cmd/opsboard state reopen   --state-db out/candidates.db --fingerprint <지문> --by <누구> --reason <이유>
+```
+
+- 허용 전이: `suppress`와 `issued`는 `open`에서, `resolve`는 `open`·`issued`에서, `reopen`은 `suppressed`·`resolved`에서
+- `--by`는 적은 대로 저장함. 본인 확인은 하지 않고 DB 파일에 쓸 수 있는 사람만 실행할 수 있음
+- 상태 파일은 집계 파일과 달리 다시 만들 수 없음. 자동으로 지우지 않음
 
 ## 검증
 
@@ -134,5 +166,9 @@ go test -race ./...
 - 기준값이 실제 서비스에 맞는지는 확인하지 못함. 운영 자료 2주치로 후보 수를 본 뒤 사람이 고침
 - 공휴일은 따로 다루지 않음. 요청이 줄면 모르는 날이 되고 그대로면 업무일로 셈
 - ontology 저장된 질의(bot-loop/ontology#28)는 아직 없어 `--known`은 손으로 만든 파일로만 확인함
+- `candidate`, `internal/sqlitedb`, `opsboard state`: 합성 판정과 합성 span으로 지문 고정 값, 재등장, 되돌아온 후보, 거절 만료, 롤백, 다른 저장소 파일 거부를 `go test -race`로 확인함
+- 상태 저장소의 스키마 올리기는 시험용 두 단계로만 확인함. 여러 프로세스가 동시에 상태를 바꾸는 상황은 시험하지 않음
+- 라우트 표기가 바뀐 배포는 새 지문이 됨. 자동으로 잇지 않음
+- 거절 상한 180일은 가정값
 - `opsboard`를 주기 실행하는 구성은 아직 없음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

@@ -1,0 +1,149 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type listJSON struct {
+	Schema     string
+	Candidates []struct {
+		Fingerprint string
+		ID          string `json:"endpoint_id"`
+		State       string
+		ReturnCount int    `json:"return_count"`
+		IssueRef    string `json:"issue_ref"`
+		Until       string `json:"suppressed_until"`
+	}
+}
+
+func stateRun(t *testing.T, args ...string) listJSON {
+	t.Helper()
+	got := runAt(t, now, append([]string{"state"}, args...)...)
+	if got.code != exitOK || got.stderr != "" {
+		t.Fatalf("%v: %+v", args, got)
+	}
+	var out listJSON
+	if err := json.Unmarshal([]byte(got.stdout), &out); err != nil {
+		t.Fatalf("%v: %s", err, got.stdout)
+	}
+	if out.Schema != candidateListSchema {
+		t.Errorf("schema = %s", out.Schema)
+	}
+	return out
+}
+
+func candidatesRun(t *testing.T, db, date string) candidatesJSON {
+	t.Helper()
+	got := runAt(t, now, args(db, date)...)
+	if got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	return decode(t, got.stdout)
+}
+
+func TestStateCommandsChangeCandidates(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400}, load{"b", "/y", workdays, 400})
+	first := candidatesRun(t, db, "2026-12-18")
+	if len(first.Candidates) != 2 {
+		t.Fatalf("%+v", first)
+	}
+	c := first.Candidates[0]
+	if c.State != "open" || !c.New || c.Returned || c.ReturnCount != 0 || len(c.Fingerprint) != 64 {
+		t.Fatalf("%+v", c)
+	}
+	x, y := c.Fingerprint, first.Candidates[1].Fingerprint
+	on := []string{"--state-db", stateDB(db), "--by", "kim"}
+	cmd := func(name, fp string, more ...string) []string {
+		return append(append([]string{name, "--fingerprint", fp}, on...), more...)
+	}
+
+	got := stateRun(t, cmd("suppress", x, "--reason", "배치", "--until", "2027-03-31")...)
+	if len(got.Candidates) != 1 || got.Candidates[0].State != "suppressed" || got.Candidates[0].Until != "2027-03-31" {
+		t.Fatalf("%+v", got)
+	}
+	got = stateRun(t, cmd("issued", y, "--ref", "issue:7")...)
+	if len(got.Candidates) != 1 || got.Candidates[0].State != "issued" || got.Candidates[0].IssueRef != "issue:7" {
+		t.Fatalf("%+v", got)
+	}
+	next := runAt(t, now, args(db, "2026-12-21")...)
+	out := decode(t, next.stdout)
+	if next.code != exitOK || len(out.Candidates) != 0 || len(out.Excluded) != 2 ||
+		out.Excluded[0].Reason != "suppressed" || out.Excluded[0].Ref != "" ||
+		out.Excluded[1].Reason != "issued" || out.Excluded[1].Ref != "issue:7" {
+		t.Fatalf("%+v", next)
+	}
+
+	stateRun(t, cmd("reopen", x, "--reason", "다시 봄")...)
+	stateRun(t, cmd("resolve", y, "--reason", "고침")...)
+	last := candidatesRun(t, db, "2026-12-21")
+	if len(last.Candidates) != 2 {
+		t.Fatalf("%+v", last)
+	}
+	if a, b := last.Candidates[0], last.Candidates[1]; a.New || a.Returned || !b.Returned || b.ReturnCount != 1 || b.New {
+		t.Fatalf("%+v %+v", a, b)
+	}
+
+	all := stateRun(t, "list", "--state-db", stateDB(db))
+	if len(all.Candidates) != 2 || all.Candidates[0].ID != "endpoint:a/GET /x" || all.Candidates[1].ReturnCount != 1 {
+		t.Fatalf("%+v", all)
+	}
+	if none := stateRun(t, "list", "--state-db", stateDB(db), "--state", "resolved"); none.Candidates == nil || len(none.Candidates) != 0 {
+		t.Fatalf("%+v", none)
+	}
+	outPath := filepath.Join(t.TempDir(), "list.json")
+	if res := runAt(t, now, "state", "list", "--state-db", stateDB(db), "--out", outPath); res.code != exitOK || res.stdout != "" {
+		t.Fatalf("%+v", res)
+	}
+	if b, err := os.ReadFile(outPath); err != nil || !strings.Contains(string(b), x) {
+		t.Fatal(string(b), err)
+	}
+}
+
+func TestStateExitCodes(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	fp := candidatesRun(t, db, "2026-12-21").Candidates[0].Fingerprint
+	on := stateDB(db)
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	full := []string{"state", "resolve", "--state-db", on, "--fingerprint", fp, "--by", "kim", "--reason", "r"}
+	with := func(more ...string) []string { return append(full[:len(full):len(full)], more...) }
+	for name, c := range map[string]struct {
+		args []string
+		code int
+		msg  string
+	}{
+		"no_subcommand":   {[]string{"state"}, exitUsage, "state"},
+		"unknown":         {[]string{"state", "drop", "--state-db", on}, exitUsage, "state"},
+		"no_state_db":     {[]string{"state", "list"}, exitUsage, "state"},
+		"bad_state":       {[]string{"state", "list", "--state-db", on, "--state", "closed"}, exitUsage, "state"},
+		"no_fingerprint":  {[]string{"state", "resolve", "--state-db", on, "--by", "kim", "--reason", "r"}, exitUsage, "state"},
+		"no_until":        {[]string{"state", "suppress", "--state-db", on, "--fingerprint", fp, "--by", "kim", "--reason", "r"}, exitUsage, "state"},
+		"foreign_flag":    {with("--until", "2027-01-01"), exitUsage, "until"},
+		"positional":      {with("extra"), exitUsage, "state"},
+		"timeout_zero":    {with("--timeout", "0s"), exitUsage, "state"},
+		"not_found":       {with("--fingerprint", strings.Repeat("0", 64)), exitUsage, "지문"},
+		"bad_decision":    {with("--reason", "a\tb"), exitUsage, "reason"},
+		"bad_transition":  {[]string{"state", "reopen", "--state-db", on, "--fingerprint", fp, "--by", "kim", "--reason", "r"}, exitUsage, "open"},
+		"missing_db":      {[]string{"state", "list", "--state-db", missing}, exitFail, "missing.db"},
+		"sketch_db":       {[]string{"state", "list", "--state-db", db}, exitFail, "스키마"},
+		"deadline":        {with("--timeout", "1ns"), exitFail, "deadline"},
+		"candidates_same": {[]string{"candidates", "--db", db, "--rules", ruleFile, "--date", "latest", "--state-db", db}, exitFail, "스키마"},
+		"stale_date":      {args(db, "2026-12-18"), exitUsage, "이른 날짜"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runAt(t, now, c.args...)
+			if got.code != c.code || got.stdout != "" || !strings.Contains(got.stderr, c.msg) {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Errorf("없는 저장소를 만듦: %v", err)
+	}
+	if got := stateRun(t, "list", "--state-db", on); got.Candidates[0].State != "open" {
+		t.Errorf("%+v", got)
+	}
+}

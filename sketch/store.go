@@ -6,22 +6,17 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"io/fs"
-	"net/url"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/DataDog/sketches-go/ddsketch"
 	"github.com/DataDog/sketches-go/ddsketch/mapping"
 	"github.com/DataDog/sketches-go/ddsketch/store"
-	_ "modernc.org/sqlite" // database/sql 드라이버 등록
+
+	"github.com/bot-loop/ops-board/internal/sqlitedb"
 )
 
 //go:embed schema.sql
 var schemaSQL string
-
-const schemaVersion = 1
 
 // Store는 SQLite 파일 하나다. 여러 고루틴에서 써도 된다.
 type Store struct {
@@ -39,79 +34,32 @@ func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadConfig, err)
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, fmt.Errorf("sketch: 경로 해석: %w", err)
-	}
-	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	s := &Store{cfg: cfg, mapping: m}
+	s.db, err = sqlitedb.Open(ctx, path, []string{schemaSQL}, s.checkMeta)
 	switch {
 	case err == nil:
-		if err := f.Close(); err != nil {
-			return nil, fmt.Errorf("sketch: 파일 만들기: %w", err)
-		}
-	case !errors.Is(err, fs.ErrExist):
-		return nil, fmt.Errorf("sketch: 파일 만들기: %w", err)
-	}
-
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "synchronous(FULL)")
-	q.Set("_txlock", "immediate")
-	dsn := url.URL{Scheme: "file", Path: abs, RawQuery: q.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
-	if err != nil {
+		return s, nil
+	case errors.Is(err, sqlitedb.ErrSchema):
+		return nil, fmt.Errorf("%w: %w", ErrSchemaVersion, err)
+	default:
 		return nil, fmt.Errorf("sketch: 저장소 열기: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	s := &Store{db: db, cfg: cfg, mapping: m}
-	if err := s.init(ctx); err != nil {
-		return nil, errors.Join(err, db.Close())
-	}
-	return s, nil
 }
 
-// init은 스키마를 만들거나 대조한 뒤에 WAL로 바꾼다. 거부할 파일은 고치지 않는다.
-func (s *Store) init(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("sketch: 트랜잭션 시작: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var version, tables int
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("sketch: 스키마 버전 읽기: %w", err)
-	}
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&tables); err != nil {
-		return fmt.Errorf("sketch: 표 목록 읽기: %w", err)
-	}
-	switch {
-	case version == 0 && tables == 0:
-		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
-			return fmt.Errorf("sketch: 표 만들기: %w", err)
-		}
+// checkMeta는 새 DB에 상대 오차를 적고, 있던 DB는 설정과 대조한다.
+func (s *Store) checkMeta(ctx context.Context, tx *sql.Tx, created bool) error {
+	if created {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO meta (id, relative_accuracy) VALUES (1, ?)", s.cfg.RelativeAccuracy); err != nil {
-			return fmt.Errorf("sketch: meta 저장: %w", err)
+			return fmt.Errorf("meta 저장: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			return fmt.Errorf("sketch: 스키마 버전 기록: %w", err)
-		}
-	case version != schemaVersion:
-		return fmt.Errorf("%w: user_version %d", ErrSchemaVersion, version)
-	default:
-		var accuracy float64
-		if err := tx.QueryRowContext(ctx, "SELECT relative_accuracy FROM meta WHERE id = 1").Scan(&accuracy); err != nil {
-			return fmt.Errorf("sketch: meta 읽기: %w", err)
-		}
-		if accuracy != s.cfg.RelativeAccuracy {
-			return fmt.Errorf("%w: 저장 %v, 설정 %v", ErrAccuracyMismatch, accuracy, s.cfg.RelativeAccuracy)
-		}
+		return nil
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("sketch: 스키마 커밋: %w", err)
+	var accuracy float64
+	if err := tx.QueryRowContext(ctx, "SELECT relative_accuracy FROM meta WHERE id = 1").Scan(&accuracy); err != nil {
+		return fmt.Errorf("meta 읽기: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-		return fmt.Errorf("sketch: WAL 설정: %w", err)
+	if accuracy != s.cfg.RelativeAccuracy {
+		return fmt.Errorf("%w: 저장 %v, 설정 %v", ErrAccuracyMismatch, accuracy, s.cfg.RelativeAccuracy)
 	}
 	return nil
 }

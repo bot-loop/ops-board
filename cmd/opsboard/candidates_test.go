@@ -70,8 +70,11 @@ func file(t *testing.T, name, content string) string {
 	return path
 }
 
+// stateDB는 sketch 저장소 옆의 상태 저장소 경로다.
+func stateDB(db string) string { return db + ".state" }
+
 func args(db, date string, more ...string) []string {
-	return append([]string{"candidates", "--db", db, "--rules", ruleFile, "--date", date}, more...)
+	return append([]string{"candidates", "--db", db, "--rules", ruleFile, "--date", date, "--state-db", stateDB(db)}, more...)
 }
 
 func decode(t *testing.T, s string) candidatesJSON {
@@ -88,8 +91,13 @@ type candidatesJSON struct {
 	Collected    bool
 	KnownIssues  struct{ Checked bool } `json:"known_issues"`
 	Candidates   []struct {
-		ID    string  `json:"endpoint_id"`
-		Level float64 `json:"level_ms"`
+		ID          string  `json:"endpoint_id"`
+		Level       float64 `json:"level_ms"`
+		Fingerprint string
+		State       string
+		New         bool
+		Returned    bool
+		ReturnCount int `json:"return_count"`
 	}
 	Excluded []struct {
 		ID     string `json:"endpoint_id"`
@@ -159,7 +167,7 @@ func TestCandidatesListsExcluded(t *testing.T) {
 	}
 	out := decode(t, string(b))
 	if !out.KnownIssues.Checked || len(out.Excluded) != 1 || out.Excluded[0].ID != "endpoint:b/GET /y" ||
-		out.Excluded[0].Ref != "proposal:01HX" || out.Excluded[0].Reason != "known_issue" {
+		out.Excluded[0].Ref != "proposal:01HX" || out.Excluded[0].Reason != "issued" {
 		t.Fatalf("out = %+v", out)
 	}
 	// HTML 이스케이프를 끔
@@ -183,6 +191,22 @@ func TestCandidatesExitUndecidable(t *testing.T) {
 	}
 }
 
+func TestCandidatesNoCollectionKeepsState(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	if got := runAt(t, now, args(db, "2026-12-21")...); got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	// 같은 상태 저장소에, 판정 날짜의 자료가 없고 앞선 날은 빨라 not_satisfied인 자료를 준다.
+	fast := database(t, load{"a", "/x", workdays[:9], 10})
+	got := runAt(t, now, "candidates", "--db", fast, "--rules", ruleFile, "--date", "2026-12-21", "--state-db", stateDB(db))
+	if got.code != exitUndecidable {
+		t.Fatalf("%+v", got)
+	}
+	if list := stateRun(t, "list", "--state-db", stateDB(db)); len(list.Candidates) != 1 || list.Candidates[0].State != "open" {
+		t.Fatalf("%+v", list)
+	}
+}
+
 func TestCandidatesExitCodes(t *testing.T) {
 	db := database(t, load{"a", "/x", workdays, 400})
 	missing := filepath.Join(t.TempDir(), "missing.db")
@@ -198,8 +222,8 @@ func TestCandidatesExitCodes(t *testing.T) {
 		"corrupt_db":    {args(file(t, "c.db", strings.Repeat("x", 200)), "latest"), exitFail, "sketch"},
 		"stale_known":   {args(db, "latest", "--known", stale), exitFail, "as_of"},
 		"missing_known": {args(db, "latest", "--known", missing), exitFail, "known"},
-		"bad_rule":      {[]string{"candidates", "--db", db, "--rules", badRule, "--date", "latest"}, exitUsage, "schema"},
-		"missing_rule":  {[]string{"candidates", "--db", db, "--rules", missing, "--date", "latest"}, exitUsage, "규칙 파일"},
+		"bad_rule":      {[]string{"candidates", "--db", db, "--rules", badRule, "--date", "latest", "--state-db", stateDB(db)}, exitUsage, "schema"},
+		"missing_rule":  {[]string{"candidates", "--db", db, "--rules", missing, "--date", "latest", "--state-db", stateDB(db)}, exitUsage, "규칙 파일"},
 		"weekend":       {args(db, "2026-12-20"), exitUsage, "업무일"},
 		"open_day":      {args(db, "2026-12-22"), exitUsage, "닫히지"},
 		"bad_date":      {args(db, "yesterday"), exitUsage, "날짜"},

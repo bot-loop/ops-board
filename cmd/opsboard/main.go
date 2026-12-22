@@ -17,7 +17,12 @@ const (
 )
 
 const usage = `사용법:
-  opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> [--known <파일>] [--out <파일>] [--timeout 10m]`
+  opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--out <파일>] [--timeout 10m]
+  opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
+  opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
+  opsboard state issued --state-db <파일> --fingerprint <지문> --by <누구> --ref <참조>
+  opsboard state resolve|reopen --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유>
+  (state 명령도 [--out <파일>] [--timeout 10m]을 받음)`
 
 // env는 하위 명령이 바깥에서 받는 것이다.
 type env struct {
@@ -31,8 +36,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, e env) int {
-	if len(args) > 0 && args[0] == "candidates" {
-		return candidates(ctx, args[1:], e)
+	if len(args) > 0 {
+		switch args[0] {
+		case "candidates":
+			return candidates(ctx, args[1:], e)
+		case "state":
+			return state(ctx, args[1:], e)
+		}
 	}
 	_, _ = fmt.Fprintln(e.Stderr, usage)
 	return exitUsage

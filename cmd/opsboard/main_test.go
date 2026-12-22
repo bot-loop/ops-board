@@ -21,13 +21,14 @@ func runAt(t *testing.T, now time.Time, args ...string) result {
 }
 
 func TestCandidatesUsage(t *testing.T) {
-	full := []string{"candidates", "--db", "x.db", "--rules", "r.yaml", "--date", "latest"}
+	full := []string{"candidates", "--db", "x.db", "--rules", "r.yaml", "--date", "latest", "--state-db", "s.db"}
 	for name, args := range map[string][]string{
 		"no_command":      nil,
 		"unknown_command": {"collect"},
-		"no_db":           {"candidates", "--rules", "r.yaml", "--date", "latest"},
-		"no_rules":        {"candidates", "--db", "x.db", "--date", "latest"},
-		"no_date":         {"candidates", "--db", "x.db", "--rules", "r.yaml"},
+		"no_db":           {"candidates", "--rules", "r.yaml", "--date", "latest", "--state-db", "s.db"},
+		"no_rules":        {"candidates", "--db", "x.db", "--date", "latest", "--state-db", "s.db"},
+		"no_date":         {"candidates", "--db", "x.db", "--rules", "r.yaml", "--state-db", "s.db"},
+		"no_state_db":     {"candidates", "--db", "x.db", "--rules", "r.yaml", "--date", "latest"},
 		"unknown_flag":    append(full[:len(full):len(full)], "--nope"),
 		"positional":      append(full[:len(full):len(full)], "extra"),
 		"timeout":         append(full[:len(full):len(full)], "--timeout", "0s"),
