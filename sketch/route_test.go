@@ -57,6 +57,12 @@ func TestCheckRouteRejectsRawPaths(t *testing.T) {
 		// 모르는 변환기, 모르는 인자, 빈 인자, 이름이 ID 모양, `<>` 밖
 		"/u/<order(min=1):id>", "/u/<int(length=2):id>", "/u/<string(min=1):s>",
 		"/u/<int(98765432):id>", "/u/<int(min=abc):id>", "/u/<float(length=2):r>", "/u/<int(signed=1):id>",
+		"/u/<float(signed=98765432):r>", "/u/<float(min=a/98765432):r>", "/u/<string(length=a/98765432):s>",
+		// 인자와 변환기 앞뒤에 덧붙은 값, 모르는 signed 꼴 이름, 값이 든 이름
+		"/u/<string(98765432length=1):s>", "/u/<string(length=1/98765432):s>",
+		"/u/<int(98765432min=1):id>", "/u/<int(min=1/98765432):id>", "/u/<int(abc=True):id>",
+		"/u/<float(98765432min=1):r>", "/u/<float(min=1/98765432):r>", "/u/<float(abc=True):r>",
+		"/u/<98765432int(min=1):id>", "/u/<int(min=1):a@b.com>",
 		"/u/<int():id>", "/u/<any():x>", "/u/<any(a,):x>", "/u/<any(a/98765432):x>",
 		"/u/<any((98765432)):x>", "/u/<int(min=1):abc12345>", "/u/<int(min=1)>",
 		"/u/<int(min=1):id/98765432>", "/u/{string(length=2):lang}", "/u/[any(a,b):x]",
