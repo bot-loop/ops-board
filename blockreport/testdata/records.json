@@ -1,0 +1,115 @@
+{
+ "schema": "ops-board.block_records.v1",
+ "as_of": "2027-01-04T00:30:00Z",
+ "proposals": [
+  {
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "submitted_at": "2026-12-28T01:01:00Z",
+   "approved_at": [
+    "2026-12-28T01:09:00Z",
+    "2026-12-28T01:04:00Z"
+   ],
+   "execution": {
+    "started_at": "2026-12-28T01:09:05Z",
+    "result": "applied",
+    "readback_ok": true
+   },
+   "wrong_block_at": "2026-12-28T01:30:00Z"
+  },
+  {
+   "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "submitted_at": "2026-12-29T00:00:00Z",
+   "approved_at": [
+    "2026-12-29T00:01:00Z",
+    "2026-12-29T00:02:00Z"
+   ],
+   "execution": {
+    "started_at": "2026-12-29T00:02:05Z",
+    "result": "applied",
+    "readback_ok": false
+   },
+   "wrong_block_at": null
+  },
+  {
+   "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "submitted_at": "2026-12-30T00:00:00Z",
+   "approved_at": [
+    "2026-12-30T00:05:00Z",
+    "2026-12-30T00:15:00Z"
+   ],
+   "execution": {
+    "started_at": "2026-12-30T00:15:05Z",
+    "result": "failed",
+    "readback_ok": null
+   },
+   "wrong_block_at": null
+  },
+  {
+   "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "submitted_at": "2026-12-31T00:00:00Z",
+   "approved_at": [
+    "2026-12-31T00:05:00Z",
+    "2026-12-31T00:20:00Z"
+   ],
+   "execution": {
+    "started_at": "2026-12-31T00:20:05Z",
+    "result": "applied",
+    "readback_ok": null
+   },
+   "wrong_block_at": null
+  },
+  {
+   "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+   "submitted_at": "2027-01-01T00:00:00Z",
+   "approved_at": [
+    "2027-01-01T00:05:00Z"
+   ],
+   "execution": null,
+   "wrong_block_at": null
+  },
+  {
+   "id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "submitted_at": "2026-12-20T00:00:00Z",
+   "approved_at": [
+    "2026-12-20T00:01:00Z",
+    "2026-12-20T00:02:00Z"
+   ],
+   "execution": {
+    "started_at": "2026-12-20T00:02:05Z",
+    "result": "applied",
+    "readback_ok": true
+   },
+   "wrong_block_at": "2026-12-20T00:30:00Z"
+  }
+ ],
+ "gateways": [
+  {
+   "name": "local-envoy",
+   "observed_at": "2027-01-04T00:20:00Z",
+   "rules": [
+    {
+     "cidr": "203.0.113.7/32",
+     "expires_at": "2026-12-28T02:09:05Z"
+    },
+    {
+     "cidr": "198.51.100.0/24",
+     "expires_at": null
+    },
+    {
+     "cidr": "192.0.2.9/32",
+     "expires_at": "2027-01-05T00:00:00Z"
+    }
+   ]
+  },
+  {
+   "name": "edge",
+   "observed_at": "2027-01-04T00:25:00Z",
+   "rules": [
+    {
+     "cidr": "2001:db8::/64",
+     "expires_at": null
+    }
+   ]
+  }
+ ]
+}

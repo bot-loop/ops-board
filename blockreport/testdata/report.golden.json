@@ -1,0 +1,43 @@
+{
+  "as_of": "2027-01-04T00:30:00Z",
+  "proposed": 2,
+  "missing_in_records": [
+    "9999999999999999999999999999999999999999999999999999999999999999"
+  ],
+  "approval": {
+    "approved": 4,
+    "unapproved": 1,
+    "p50_seconds": 480,
+    "max_seconds": 1200
+  },
+  "execution": {
+    "applied": 1,
+    "apply_failed": 1,
+    "readback_failed": 1,
+    "readback_unknown": 1
+  },
+  "wrong_blocks": 1,
+  "overdue": [
+    {
+      "gateway": "edge",
+      "cidr": "2001:db8::/64",
+      "reason": "no_expiry",
+      "expires_at": null,
+      "overdue_seconds": null
+    },
+    {
+      "gateway": "local-envoy",
+      "cidr": "198.51.100.0/24",
+      "reason": "no_expiry",
+      "expires_at": null,
+      "overdue_seconds": null
+    },
+    {
+      "gateway": "local-envoy",
+      "cidr": "203.0.113.7/32",
+      "reason": "expired",
+      "expires_at": "2026-12-28T02:09:05Z",
+      "overdue_seconds": 598255
+    }
+  ]
+}

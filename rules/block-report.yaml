@@ -1,0 +1,6 @@
+# 주간 차단 보고. 계약은 docs/design/v0.3.md의 #17 절.
+schema: ops-board.block_report_rule.v1
+id: block-weekly
+timezone: Asia/Seoul
+# 만료 뒤 지워질 때까지 봐주는 시간. 0s~24h. ontology IpBlock의 재대조 주기.
+expiry_grace: 15m
