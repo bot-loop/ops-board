@@ -172,24 +172,25 @@ func TestIngestKeyLimitKeepsExistingKeys(t *testing.T) {
 }
 
 func TestIngestRejectsRawRoute(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s.db")
-	s := openAt(t, path, DefaultConfig())
-	const raw = "/orders/98765432"
-	r := ingestDoc(t, s, doc(get("x", raw)))
-	if r.RawRoute != 1 || r.Accepted != 0 || len(merged(t, s)) != 0 {
-		t.Fatalf("report = %+v, merged = %+v", r, merged(t, s))
-	}
-	files, err := filepath.Glob(path + "*")
-	if err != nil || len(files) == 0 {
-		t.Fatal(files, err)
-	}
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
+	for _, raw := range []string{"/orders/98765432", "/x/{id/98765432}"} {
+		path := filepath.Join(t.TempDir(), "s.db")
+		s := openAt(t, path, DefaultConfig())
+		r := ingestDoc(t, s, doc(get("x", raw)))
+		if r.RawRoute != 1 || r.Accepted != 0 || len(merged(t, s)) != 0 {
+			t.Fatalf("%s: report = %+v, merged = %+v", raw, r, merged(t, s))
 		}
-		if bytes.Contains(b, []byte("98765432")) {
-			t.Errorf("%s에 원시 경로가 남음", filepath.Base(f))
+		files, err := filepath.Glob(path + "*")
+		if err != nil || len(files) == 0 {
+			t.Fatal(files, err)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(b, []byte("98765432")) {
+				t.Errorf("%s: %s에 원시 경로가 남음", raw, filepath.Base(f))
+			}
 		}
 	}
 }
