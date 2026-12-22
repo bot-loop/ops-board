@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bot-loop/ops-board/candidate"
 	"github.com/bot-loop/ops-board/export"
 	"github.com/bot-loop/ops-board/rules"
 	"github.com/bot-loop/ops-board/sketch"
@@ -22,8 +23,8 @@ import (
 const candidatesSchema = "ops-board.slow_candidates.v1"
 
 type candidatesOptions struct {
-	db, rules, date, known, out string
-	timeout                     time.Duration
+	db, rules, date, stateDB, known, out string
+	timeout                              time.Duration
 }
 
 type candidatesOutput struct {
@@ -64,12 +65,17 @@ type outputEndpoint struct {
 	UnknownDays int         `json:"unknown_days"`
 	SlowHours   int         `json:"slow_hours"`
 	Days        []rules.Day `json:"days"`
+	Fingerprint string      `json:"fingerprint"`
+	State       string      `json:"state"`
+	New         bool        `json:"new"`      // 이 날짜에 처음 나온 후보
+	Returned    bool        `json:"returned"` // 이 날짜에 되돌아온 후보
+	ReturnCount int         `json:"return_count"`
 }
 
 type outputExcluded struct {
 	ID     string `json:"endpoint_id"`
 	Reason string `json:"reason"`
-	Ref    string `json:"ref"`
+	Ref    string `json:"ref,omitempty"` // suppressed에는 없음
 }
 
 type outputStopped struct {
@@ -85,13 +91,14 @@ func candidates(ctx context.Context, args []string, e env) int {
 	fs.StringVar(&o.db, "db", "", "sketch 저장소 파일")
 	fs.StringVar(&o.rules, "rules", "", "규칙 파일")
 	fs.StringVar(&o.date, "date", "", "판정할 현지 날짜 또는 latest")
+	fs.StringVar(&o.stateDB, "state-db", "", "후보 상태 저장소 파일. 없으면 만든다")
 	fs.StringVar(&o.known, "known", "", "이미 이슈가 있는 엔드포인트 파일")
 	fs.StringVar(&o.out, "out", "", "결과 파일. 없으면 stdout")
 	fs.DurationVar(&o.timeout, "timeout", 10*time.Minute, "실행 상한")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if fs.NArg() > 0 || o.db == "" || o.rules == "" || o.date == "" || o.timeout <= 0 {
+	if fs.NArg() > 0 || o.db == "" || o.rules == "" || o.date == "" || o.stateDB == "" || o.timeout <= 0 {
 		_, _ = fmt.Fprintln(e.Stderr, usage)
 		return exitUsage
 	}
@@ -137,13 +144,14 @@ func writeCandidates(ctx context.Context, o candidatesOptions, e env) (int, erro
 		return exitFail, err
 	}
 
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(buildOutput(rule, report, known, now)); err != nil {
-		return exitFail, fmt.Errorf("결과 만들기: %w", err)
+	records, err := applyState(ctx, o.stateDB, rule, report, known, now)
+	if err != nil {
+		if errors.Is(err, candidate.ErrStaleDate) {
+			return exitUsage, err
+		}
+		return exitFail, err
 	}
-	if err := write(o.out, buf.Bytes(), e.Stdout); err != nil {
+	if err := emit(o.out, buildOutput(rule, report, records, known, now), e.Stdout); err != nil {
 		return exitFail, err
 	}
 	if !report.Collected {
@@ -160,6 +168,30 @@ func evaluate(ctx context.Context, r rules.Reader, rule rules.Slow, date string,
 		}
 	}
 	return rules.EvaluateSlow(ctx, r, rule, date, closed)
+}
+
+// applyState는 판정을 상태 저장소에 반영한다. 판정 불가면 상태를 바꾸지 않는다.
+func applyState(ctx context.Context, path string, rule rules.Slow, report rules.Report, known *rules.Known, now time.Time) (records []candidate.Record, err error) {
+	store, err := candidate.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, store.Close()) }()
+	if !report.Collected {
+		return nil, nil
+	}
+	return store.Apply(ctx, candidate.Evaluation{RuleID: rule.ID, RuleVersion: rule.Version, Report: report, Known: known}, now)
+}
+
+// emit은 v를 JSON 하나로 낸다. HTML 이스케이프를 끈다.
+func emit(path string, v any, stdout io.Writer) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return fmt.Errorf("결과 만들기: %w", err)
+	}
+	return write(path, buf.Bytes(), stdout)
 }
 
 func loadRule(path string) (rules.Slow, error) {
@@ -191,7 +223,12 @@ func stamps(times []time.Time) []string {
 }
 
 // buildOutput은 known이 nil이면 확인하지 않은 것으로 낸다. 판정 불가면 candidates를 비운다.
-func buildOutput(rule rules.Slow, r rules.Report, known *rules.Known, now time.Time) candidatesOutput {
+// records는 Apply가 돌려준 것이라 규칙을 만족한 엔드포인트를 모두 담는다.
+func buildOutput(rule rules.Slow, r rules.Report, records []candidate.Record, known *rules.Known, now time.Time) candidatesOutput {
+	byKey := map[sketch.Key]candidate.Record{}
+	for _, rec := range records {
+		byKey[rec.Key] = rec
+	}
 	out := candidatesOutput{
 		Schema: candidatesSchema, Date: r.Date, AsOf: stamp(now),
 		Rule: outputRule{ID: rule.ID, Version: rule.Version, LevelsMS: rule.LevelsMS,
@@ -210,15 +247,20 @@ func buildOutput(rule rules.Slow, r rules.Report, known *rules.Known, now time.T
 			continue
 		}
 		id := rules.EndpointID(v.Key)
-		if known != nil {
-			if ref, ok := known.Refs[id]; ok {
-				out.Excluded = append(out.Excluded, outputExcluded{ID: id, Reason: "known_issue", Ref: ref})
-				continue
+		rec := byKey[v.Key]
+		if rec.State != candidate.StateOpen {
+			x := outputExcluded{ID: id, Reason: string(rec.State)}
+			if rec.State == candidate.StateIssued {
+				x.Ref = rec.IssueRef
 			}
+			out.Excluded = append(out.Excluded, x)
+			continue
 		}
 		out.Candidates = append(out.Candidates, outputEndpoint{
 			ID: id, Service: v.Service, Method: v.Method, Route: v.Route,
 			LevelMS: v.LevelMS, SlowDays: v.SlowDays, UnknownDays: v.UnknownDays, SlowHours: v.SlowHours, Days: v.Days,
+			Fingerprint: rec.Fingerprint, State: string(rec.State), New: rec.FirstSeenOn == r.Date,
+			Returned: rec.ReturnedOn == r.Date, ReturnCount: rec.ReturnCount,
 		})
 	}
 	slices.SortFunc(out.Candidates, func(a, b outputEndpoint) int {
