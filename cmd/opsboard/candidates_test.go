@@ -9,10 +9,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bot-loop/ops-board/evidence"
+	"github.com/bot-loop/ops-board/rules"
 	"github.com/bot-loop/ops-board/sketch"
 )
 
@@ -381,12 +385,123 @@ func TestCandidatesEvidenceExitCodes(t *testing.T) {
 	if _, err := os.Stat(stateDB(db)); !os.IsNotExist(err) {
 		t.Errorf("상태 저장소를 만듦: %v", err)
 	}
-	// 전체 시간 제한은 근거 실패로 삼키지 않는다.
+}
+
+// hangingTempo는 요청에 답하지 않는 Tempo다. 받은 요청 수를 센다.
+func hangingTempo(t *testing.T) (string, *atomic.Int64) {
+	t.Helper()
 	release := make(chan struct{})
-	tempo := server(t, func(http.ResponseWriter, *http.Request) { <-release })
-	t.Cleanup(func() { close(release) })
-	got = evidenceRun(t, "", args(db, "latest", "--tempo", tempo, "--timeout", "2s"))
-	if got.code != exitFail || got.stdout != "" || !strings.Contains(got.stderr, "근거 조회 중단") {
-		t.Errorf("%+v", got)
+	var requests atomic.Int64
+	url := server(t, func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // 서버를 닫기 전에 handler를 끝낸다
+	return url, &requests
+}
+
+func twentyLoads() []load {
+	var out []load
+	for i := range 20 {
+		out = append(out, load{"a", fmt.Sprintf("/r%02d", i), workdays, 400})
+	}
+	return out
+}
+
+func slowCandidates(n int) []outputEndpoint {
+	out := make([]outputEndpoint, n)
+	for i := range out {
+		out[i] = outputEndpoint{ID: fmt.Sprintf("endpoint:a/GET /r%02d", i), Service: "a", Method: "GET",
+			Route: fmt.Sprintf("/r%02d", i), Days: []rules.Day{{Date: "2026-12-21", State: rules.DaySlow, P50MS: 400}}}
+	}
+	return out
+}
+
+// attach는 요청 하나의 제한 시간을 100ms로 줄인 Tempo로 근거를 붙이고 후보별 결과를 적는다.
+func attach(t *testing.T, url string, n int) (statuses []string, stderr string) {
+	t.Helper()
+	rule, err := loadRule(ruleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := evidence.NewTempo(url, "", &http.Client{Timeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := slowCandidates(n)
+	var warnings bytes.Buffer
+	if err := attachEvidence(t.Context(), src, rule, list, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		statuses = append(statuses, strings.TrimSuffix(string(c.Evidence.Status)+":"+c.Evidence.Reason, ":"))
+	}
+	return statuses, warnings.String()
+}
+
+func TestAttachEvidenceStopsAfterConsecutiveFailures(t *testing.T) {
+	url, requests := hangingTempo(t)
+	got, stderr := attach(t, url, 20)
+	want := slices.Concat(slices.Repeat([]string{"unavailable:timeout"}, 3), slices.Repeat([]string{"unavailable:aborted"}, 17))
+	if !slices.Equal(got, want) || requests.Load() != 3 {
+		t.Fatalf("요청 %d번: %v", requests.Load(), got)
+	}
+	if strings.Count(stderr, "경고:") != 20 {
+		t.Errorf("stderr = %s", stderr)
+	}
+}
+
+// 성공한 조회가 끼면 연속 실패를 처음부터 센다.
+func TestAttachEvidenceCountsOnlyConsecutiveFailures(t *testing.T) {
+	var requests atomic.Int64
+	url := server(t, func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 3 {
+			_, _ = w.Write([]byte(`{"traces":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	got, _ := attach(t, url, 8)
+	failed := "unavailable:http_503"
+	want := []string{failed, failed, "no_sample", failed, failed, failed, "unavailable:aborted", "unavailable:aborted"}
+	if !slices.Equal(got, want) || requests.Load() != 6 {
+		t.Fatalf("요청 %d번: %v", requests.Load(), got)
+	}
+}
+
+// 상태를 저장한 뒤 --timeout에 닿아도 저장한 후보를 결과로 낸다.
+func TestCandidatesEvidenceTimeoutKeepsStateAndResult(t *testing.T) {
+	db := database(t, twentyLoads()...)
+	tempo, requests := hangingTempo(t)
+	got := evidenceRun(t, "", args(db, "latest", "--tempo", tempo, "--timeout", "5s"))
+	if got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	out, _ := decodeEvidence(t, got.stdout)
+	if len(out.Candidates) != 20 || requests.Load() != 1 {
+		t.Fatalf("후보 %d개, 요청 %d번", len(out.Candidates), requests.Load())
+	}
+	for _, c := range out.Candidates {
+		if c.Evidence.Status != "unavailable" || c.Evidence.Reason != "timeout" {
+			t.Fatalf("evidence = %+v", c.Evidence)
+		}
+	}
+
+	var want, stored []string
+	for _, c := range decode(t, got.stdout).Candidates {
+		want = append(want, c.Fingerprint+" "+c.State)
+	}
+	list := runAt(t, now, "state", "list", "--state-db", stateDB(db))
+	var saved stateOutput
+	if err := json.Unmarshal([]byte(list.stdout), &saved); err != nil {
+		t.Fatalf("%v: %+v", err, list)
+	}
+	for _, c := range saved.Candidates {
+		stored = append(stored, c.Fingerprint+" "+string(c.State))
+	}
+	slices.Sort(want)
+	slices.Sort(stored)
+	if !slices.Equal(want, stored) {
+		t.Errorf("결과 %v, 저장 %v", want, stored)
 	}
 }

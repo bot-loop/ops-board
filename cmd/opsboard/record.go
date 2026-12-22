@@ -37,6 +37,7 @@ type outcome struct {
 	fingerprints []string
 	proposed     *record.ProposedAction
 	after        func(context.Context) error // 결과를 쓴 뒤 실행. nil이면 없음
+	timedOut     bool                        // 시간 상한에 닿았지만 결과는 냄
 }
 
 // recorded는 job을 실행하고, 실행 기록을 남긴 뒤에만 결과를 쓴다. job이 실패해도 기록은 남긴다.
@@ -44,6 +45,9 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 	start := e.Now()
 	res, err := job(ctx)
 	r.Status = executionStatus(res.code, err, ctx.Err())
+	if err == nil && res.timedOut {
+		r.Status = "timeout"
+	}
 	r.Latency = e.Now().Sub(start)
 	if err != nil {
 		_, _ = fmt.Fprintln(e.Stderr, err)
