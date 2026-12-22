@@ -30,12 +30,13 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | 계획 |
-| `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 계획 |
+| `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
+| `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 계획 |
 | `evidence/` | 임계 경로, 순차 호출, 캐시 미스 비용 | 계획 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
 | `local/` | Prometheus·Tempo·Grafana compose와 데모 서비스 | 계획 |
-| `docs/` | 설계 메모, 측정 결과 | 계획 |
+| `docs/` | 설계 메모, 측정 결과 | 있음 |
 
 ## 권한 경계
 
@@ -67,4 +68,8 @@ go test -race ./...
 
 ## 확인한 것과 못 한 것
 
-- 아직 없음. 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
+- `sketch`, `export`: 합성 span으로 `go test -race`를 돌려 분위수 상대 오차, 병합, 키 수 상한, 원시 경로 거부, 골든 내보내기를 확인함
+- 실제 Collector·Tempo 출력으로는 넣어 보지 못함. 로컬 관측 스택(#1)이 아직 없음
+- 키 수 상한 2,000(창)·300(서비스)은 가정값. 운영 자료로 다시 정해야 함. 운영 부하의 수집 시간과 SQLite 쓰기 지연도 재지 않음
+- 이 패키지를 주기 실행하는 `cmd/opsboard`는 아직 없음
+- 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
