@@ -1,0 +1,11 @@
+schema: ops-board.slow_rule.v1
+id: slow-p50
+timezone: Asia/Seoul
+business_days: [mon, tue, wed, thu, fri]
+business_hours: {from: 9, to: 18}
+levels_ms: [300, 500, 1000]
+lookback_days: 14
+min_slow_days: 7
+min_requests_per_day: 50
+min_requests_per_hour: 10
+stopped: {quiet_hours: 3, min_active_days: 5, min_requests: 10}

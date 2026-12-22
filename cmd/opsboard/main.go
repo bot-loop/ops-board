@@ -1,0 +1,39 @@
+// Command opsboard는 누적한 관측 자료에 규칙을 적용해 결과를 JSON으로 낸다.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"time"
+)
+
+const (
+	exitOK          = 0 // 끝까지 실행함. 후보가 있어도 0
+	exitFail        = 1 // 저장소, 입력 파일, 외부 조회의 실패
+	exitUsage       = 2 // 인자나 규칙 파일 오류. 실행하지 않음
+	exitUndecidable = 3 // 수집 자료가 없어 판정 불가. 결과 JSON은 냄
+)
+
+const usage = `사용법:
+  opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> [--known <파일>] [--out <파일>] [--timeout 10m]`
+
+// env는 하위 명령이 바깥에서 받는 것이다.
+type env struct {
+	Stdout, Stderr io.Writer
+	Now            func() time.Time
+	Getenv         func(string) string
+}
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], env{Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Getenv: os.Getenv}))
+}
+
+func run(ctx context.Context, args []string, e env) int {
+	if len(args) > 0 && args[0] == "candidates" {
+		return candidates(ctx, args[1:], e)
+	}
+	_, _ = fmt.Fprintln(e.Stderr, usage)
+	return exitUsage
+}
