@@ -294,3 +294,34 @@ func TestOpenReadOnly(t *testing.T) {
 		t.Errorf("옛 스키마: %v", err)
 	}
 }
+
+func TestPeriodStats(t *testing.T) {
+	s := open(t)
+	// 첫 발생은 ticket과 page로 두 번 내보내고 표를 둘 받는다.
+	observeAt(t, s, 0, Firing, Ticket)
+	first := notify(t, s)
+	observeAt(t, s, time.Minute, Firing, Page)
+	notify(t, s)
+	for _, person := range []string{"person:a", "person:b"} {
+		if _, err := s.Vote(t.Context(), Vote{first.Fingerprint, 1, person, VoteNeeded}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 둘째 발생은 표가 없다.
+	observeAt(t, s, 2*time.Minute, OK, "")
+	observeAt(t, s, 3*time.Minute, Firing, Ticket)
+	notify(t, s)
+
+	got, err := s.PeriodStats(t.Context(), at, at.Add(time.Second))
+	if want := (PeriodStats{Page: 1, Ticket: 2, Notified: 2, Voted: 1}); err != nil || got != want {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for name, r := range map[string][2]time.Time{
+		"before": {at.Add(-time.Hour), at},
+		"after":  {at.Add(time.Second), at.Add(time.Hour)},
+	} {
+		if got, err := s.PeriodStats(t.Context(), r[0], r[1]); err != nil || got != (PeriodStats{}) {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+	}
+}

@@ -1,9 +1,12 @@
 package sketch
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/DataDog/sketches-go/ddsketch"
@@ -139,10 +142,25 @@ func (s *Store) Snapshot(ctx context.Context, from, to time.Time) (Snapshot, err
 	return snap, nil
 }
 
+// Range는 [From, To) 구간이다. 두 끝은 UTC 정시다.
+type Range struct{ From, To time.Time }
+
 // Merged는 [from, to)의 창을 키마다 하나로 병합한다. 일·주 단위와 업무 시간대에 쓴다.
 func (s *Store) Merged(ctx context.Context, from, to time.Time) ([]Aggregate, error) {
-	if err := checkRange(from, to); err != nil {
-		return nil, err
+	return s.MergedRanges(ctx, []Range{{From: from, To: to}})
+}
+
+// MergedRanges는 여러 구간의 창을 키마다 하나로 병합해 서비스, 메서드, 라우트 순서로 돌려준다.
+// 끊긴 구간(여러 날의 업무 시간대)의 분위수를 낼 때 쓴다. 구간은 시각 순서이고 겹치면 ErrBadRange다.
+func (s *Store) MergedRanges(ctx context.Context, ranges []Range) ([]Aggregate, error) {
+	for i, r := range ranges {
+		if err := checkRange(r.From, r.To); err != nil {
+			return nil, err
+		}
+		// 겹친 구간은 같은 창을 두 번 센다.
+		if i > 0 && r.From.Before(ranges[i-1].To) {
+			return nil, fmt.Errorf("%w: 구간이 겹치거나 순서가 아님", ErrBadRange)
+		}
 	}
 	tx, err := s.readTx(ctx)
 	if err != nil {
@@ -150,41 +168,42 @@ func (s *Store) Merged(ctx context.Context, from, to time.Time) ([]Aggregate, er
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var out []Aggregate
-	var acc row // 병합 중인 키. sketch가 nil이면 아직 없음
-	var hours int
-	flush := func() error {
-		if acc.sketch == nil {
+	type merged struct {
+		row
+		hours int
+	}
+	byKey := map[Key]*merged{}
+	for _, r := range ranges {
+		err := s.scanWindows(ctx, tx, r.From, r.To, "window_start, service, method, route", func(r row) error {
+			acc := byKey[r.Key]
+			if acc == nil {
+				byKey[r.Key] = &merged{row: r, hours: 1}
+				return nil
+			}
+			if err := acc.sketch.MergeWith(r.sketch); err != nil {
+				return fmt.Errorf("sketch: 스케치 병합: %w", err)
+			}
+			acc.requests += r.requests
+			acc.errors += r.errors
+			acc.hours++
 			return nil
-		}
-		a, err := aggregate(acc.Key, acc.sketch, acc.requests, acc.errors, hours)
+		})
 		if err != nil {
-			return err
+			return nil, err
+		}
+	}
+
+	keys := slices.SortedFunc(maps.Keys(byKey), func(a, b Key) int {
+		return cmp.Or(cmp.Compare(a.Service, b.Service), cmp.Compare(a.Method, b.Method), cmp.Compare(a.Route, b.Route))
+	})
+	var out []Aggregate
+	for _, k := range keys {
+		acc := byKey[k]
+		a, err := aggregate(k, acc.sketch, acc.requests, acc.errors, acc.hours)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, a)
-		return nil
-	}
-	err = s.scanWindows(ctx, tx, from, to, "service, method, route, window_start", func(r row) error {
-		if acc.sketch == nil || acc.Key != r.Key {
-			if err := flush(); err != nil {
-				return err
-			}
-			acc, hours = r, 1
-			return nil
-		}
-		if err := acc.sketch.MergeWith(r.sketch); err != nil {
-			return fmt.Errorf("sketch: 스케치 병합: %w", err)
-		}
-		acc.requests += r.requests
-		acc.errors += r.errors
-		hours++
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := flush(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }

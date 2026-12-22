@@ -1,0 +1,108 @@
+{
+  "Output": {
+    "schema": "ops-board.weekly_report.v1",
+    "week": "2026-W51",
+    "collect": {
+      "empty_business_hours": 4
+    },
+    "candidates": {
+      "new": 1,
+      "returned": 1,
+      "returned_ratio": 0.5,
+      "by_kind": {
+        "slow_endpoint": 1
+      }
+    },
+    "conversion": {
+      "cohort_week": "2026-W49",
+      "candidates": 4,
+      "converted": 3,
+      "ratio": 0.75
+    },
+    "improvements": [
+      {
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "o/r#1",
+        "before_ms": 907.031,
+        "after_ms": 198.368,
+        "delta_ms": -708.663
+      }
+    ],
+    "pending": [
+      {
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "reason": "too_early"
+      },
+      {
+        "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "reason": "not_applicable"
+      }
+    ],
+    "alerts": {
+      "page": 1,
+      "ticket": 2,
+      "voted_ratio": 0.3333333333333333
+    },
+    "unmatched": 1
+  },
+  "Baselines": [
+    {
+      "Fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "Ref": "o/r#1",
+      "CreatedAt": "2026-12-01T01:00:00Z",
+      "P50MS": 907.03134737381,
+      "Requests": 400,
+      "Days": 14
+    },
+    {
+      "Fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "Ref": "o/r#2",
+      "CreatedAt": "2026-12-02T01:00:00Z",
+      "P50MS": 907.03134737381,
+      "Requests": 400,
+      "Days": 14
+    }
+  ],
+  "Scores": [
+    {
+      "id": "8755fb7ad3569d3082ce297ad7a9b194",
+      "name": "issue_created",
+      "data_type": "BOOLEAN",
+      "value": 1,
+      "subject": "candidate:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-12-01T00:00:00Z"
+    },
+    {
+      "id": "e23c912c1dee7a6af652feaaca82de9a",
+      "name": "issue_created",
+      "data_type": "BOOLEAN",
+      "value": 1,
+      "subject": "candidate:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "at": "2026-12-02T00:00:00Z"
+    },
+    {
+      "id": "e482921e2efc3b04312ea85b1bae02b7",
+      "name": "issue_created",
+      "data_type": "BOOLEAN",
+      "value": 1,
+      "subject": "candidate:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "at": "2026-11-30T00:00:00Z"
+    },
+    {
+      "id": "4eb45e74af5742202bd8f5ad7cf7f2f2",
+      "name": "issue_created",
+      "data_type": "BOOLEAN",
+      "value": 0,
+      "subject": "candidate:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "at": "2026-12-04T00:00:00Z"
+    },
+    {
+      "id": "93f102f0f50e763be2b360b7a25dcfa8",
+      "name": "p50_delta_ms",
+      "data_type": "NUMERIC",
+      "value": -708.663,
+      "subject": "candidate:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-12-17T01:00:00Z"
+    }
+  ]
+}
