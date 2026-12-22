@@ -1,4 +1,4 @@
-// Command opsboard는 누적한 관측 자료에 규칙을 적용해 결과를 JSON으로 낸다.
+// Command opsboard는 관측 자료를 누적해 내보내고, 누적한 자료에 규칙을 적용해 결과를 JSON으로 낸다.
 package main
 
 import (
@@ -22,6 +22,8 @@ const usage = `사용법:
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
     (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
   opsboard cache-cost --db <파일> --rules <파일> --owners <파일> --from <RFC3339> --to <RFC3339> [--top 10] [--tempo <URL>] [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
+  opsboard collect --in <디렉터리> --db <파일> --export-dir <디렉터리> [--window 48h] [--file-mode 0640] [--keep 168h] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
   opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
@@ -47,6 +49,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return candidates(ctx, args[1:], e)
 		case "cache-cost":
 			return cacheCost(ctx, args[1:], e)
+		case "collect":
+			return collect(ctx, args[1:], e)
 		case "state":
 			return state(ctx, args[1:], e)
 		}

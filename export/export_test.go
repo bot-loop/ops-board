@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -138,4 +140,55 @@ func TestWriteFileKeepsOldFileOnError(t *testing.T) {
 		t.Fatal("디렉터리를 덮어씀")
 	}
 	check(2)
+}
+
+// umask는 프로세스 전체에 걸리므로 이 패키지의 테스트는 병렬로 돌리지 않는다.
+func TestWriteFileMode(t *testing.T) {
+	for name, c := range map[string]struct {
+		umask      int
+		mode, want fs.FileMode
+	}{
+		"default_0600":    {0o277, 0, 0o600},
+		"0600":            {0o277, 0o600, 0o600},
+		"0640_with_umask": {0o077, 0o640, 0o640},
+		"0644_with_umask": {0o077, 0o644, 0o644},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := loaded(t)
+			path := filepath.Join(t.TempDir(), "out.jsonl")
+			old := syscall.Umask(c.umask)
+			defer syscall.Umask(old)
+			o := golden
+			o.Mode = c.mode
+			if _, err := WriteFile(t.Context(), path, s, o); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Mode() != c.want {
+				t.Fatal(info.Mode(), err)
+			}
+		})
+	}
+}
+
+func TestWriteFileRejectsMode(t *testing.T) {
+	s := loaded(t)
+	for name, mode := range map[string]fs.FileMode{
+		"world_writable": 0o666,
+		"group_writable": 0o660,
+		"executable":     0o700,
+		"setgid":         0o640 | fs.ModeSetgid,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			o := golden
+			o.Mode = mode
+			if _, err := WriteFile(t.Context(), filepath.Join(dir, "out.jsonl"), s, o); !errors.Is(err, ErrBadOptions) {
+				t.Fatal(err)
+			}
+			if list, err := os.ReadDir(dir); err != nil || len(list) != 0 {
+				t.Fatal("파일이 생김", list, err)
+			}
+		})
+	}
 }
