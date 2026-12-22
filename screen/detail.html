@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>후보 근거</title>
+{{template "style"}}
+</head>
+<body>
+<p><a href="/">목록</a></p>
+<h1>{{.Candidate.Service}} {{target .Candidate}}</h1>
+<section>
+<h2>수집 상태</h2>
+{{if not .Collect.Readable}}<p class="warn">수집 상태를 읽지 못함</p>
+{{else}}{{if .Collect.Code}}<p class="warn">후보 수를 믿을 수 없음 ({{.Collect.Code}})</p>
+{{else}}<p>정상</p>
+{{end}}<p>마지막 성공 {{stamp .Collect.LastRun}}, 오늘(UTC) 받은 서버 span {{.Collect.Received}}개</p>
+{{end}}</section>
+{{with .Candidate}}<table>
+<tr><th>종류</th><td>{{kind .Kind}}</td></tr>
+<tr><th>상태</th><td>{{.State}}</td></tr>
+<tr><th>값</th><td>{{value .}}</td></tr>
+<tr><th>규칙</th><td>{{.RuleID}}</td></tr>
+<tr><th>처음 본 날</th><td>{{.FirstSeenOn}}</td></tr>
+<tr><th>마지막 본 날</th><td>{{.LastSeenOn}}</td></tr>
+<tr><th>되돌아온 횟수</th><td>{{.ReturnCount}}</td></tr>
+{{if .CodeRef}}<tr><th>코드 위치</th><td>{{.CodeRepo}} {{.CodeRef}}</td></tr>
+{{end}}{{if .IssueRef}}<tr><th>이슈</th><td>{{.IssueRef}}</td></tr>
+{{end}}<tr><th>지문</th><td><code>{{.Fingerprint}}</code></td></tr>
+</table>
+{{end}}<section>
+<h2>이슈 제안</h2>
+{{if ne .Candidate.State "open"}}<p>open 후보만 제안할 수 있음</p>
+{{else if .ProposalURL}}<p><a href="{{.ProposalURL}}" rel="noreferrer">이슈 제안 만들기</a></p>
+{{else}}<p>터미널에서 실행</p>
+<p><code>opsboard propose issue --state-db &lt;상태 저장소&gt; --targets rules/issue-targets.yaml --fingerprint {{.Candidate.Fingerprint}} --by person:&lt;id&gt; --out-dir &lt;디렉터리&gt; --bot-version &lt;값&gt; --trigger human --data-scope internal</code></p>
+{{end}}</section>
+<section>
+<h2>근거</h2>
+{{with .Evidence}}<p>candidates 파일의 기준 시각 {{.AsOf}}, 상태 {{.Status}}{{if .Reason}} ({{.Reason}}){{end}}</p>
+{{range .Samples}}<h3>{{.Date}} trace <code>{{.TraceID}}</code></h3>
+<p>{{.DurationMS}}ms{{if .Partial}}, 일부만 조회됨{{end}}{{if .DroppedSpans}}, 뺀 span {{.DroppedSpans}}개{{end}}</p>
+<table>
+<tr><th>서비스</th><th>span</th><th>상대</th><th>수</th><th>직접 시간(ms)</th></tr>
+{{range .TopSpans}}<tr><td>{{.Service}}</td><td>{{.Name}}</td><td>{{.Peer}}</td><td>{{.Spans}}</td><td>{{.SelfMS}}</td></tr>
+{{end}}</table>
+{{if .Sequential}}<table>
+<tr><th>서비스</th><th>순차 호출</th><th>상대</th><th>횟수</th><th>합(ms)</th><th>임계 경로</th></tr>
+{{range .Sequential}}<tr><td>{{.Service}}</td><td>{{.Name}}</td><td>{{.Peer}}</td><td>{{.Calls}}</td><td>{{.TotalMS}}</td><td>{{if .OnCriticalPath}}위{{else}}밖{{end}}</td></tr>
+{{end}}</table>
+{{end}}{{end}}{{else}}<p>근거 없음</p>
+{{end}}</section>
+<section>
+<h2>상태 이력</h2>
+<table>
+<tr><th>시각</th><th>판정 날짜</th><th>앞 상태</th><th>뒤 상태</th><th>원인</th><th>누가</th><th>내용</th></tr>
+{{range .History}}<tr><td>{{stamp .At}}</td><td>{{.Date}}</td><td>{{.From}}</td><td>{{.To}}</td><td>{{.Cause}}</td><td>{{.Actor}}</td><td>{{.Detail}}</td></tr>
+{{end}}</table>
+</section>
+</body>
+</html>

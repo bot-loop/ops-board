@@ -29,7 +29,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`, `log-errors`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`, `propose issue`, `log-errors`, `serve`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트, 음소거 제안, 로그 오류만 있음 |
@@ -39,10 +39,12 @@
 | `score/` | 사람의 반응을 Score JSON Lines로 저장 | 있음 |
 | `proposal/` | 승인받을 액션 제안 문서와 파일 제출 | `mute_alert`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성, 검사, JSON Lines 저장 | 있음 |
+| `screen/` | 이슈 후보와 근거의 읽기 전용 HTTP 화면 | 있음 |
 | `metrics/` | Prometheus 즉시·범위 조회와 식 만들기 | 있음 |
 | `internal/backend/` | 관측 백엔드의 읽기 전용 HTTP 조회 | 있음 |
 | `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
-| `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
+| `internal/sqlitedb/` | SQLite 파일 열기, 스키마 올리기, 읽기 전용 열기 | 있음 |
+| `internal/loopback/` | 서버 주소의 루프백 검사 | 있음 |
 | `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 있음 |
 | `logs/` | 운영 로그 오류의 템플릿, 알림 없이 난 것 고르기, 코드 대조 | 있음 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
@@ -246,6 +248,28 @@ go run ./cmd/opsboard propose issue --state-db out/candidates.db --targets rules
 - 제출(bot-loop/bot-runtime#29)과 이슈 생성(bot-loop/bot-guard#7)은 아직 없음
 - 종료 코드: 0 제안을 냄, 1 저장소·`candidates` 파일 실패나 상한을 넘은 본문, 2 인자·규칙 파일 오류, `--data-scope customer`, 없는 지문, `open`이 아닌 후보, 근거 없는 후보, 대상이 없는 서비스, 4 실행 기록·결과·제안 저장 실패
 - 계약은 `docs/design/v0.2.md`의 #10 절
+
+## 읽기 전용 화면
+
+후보와 근거를 브라우저에서 보고 사람이 고름. 계약은 `docs/design/v0.2.md`의 #11 절.
+
+```sh
+go run ./cmd/opsboard serve --addr 127.0.0.1:20081 --db out/sketch.db --state-db out/candidates.db --collect-rules rules/collect.yaml \
+  [--alerts-db out/alerts.db] [--candidates out/candidates.json] [--proposal-base <URL>]
+```
+
+- `/`는 수집 상태, 열린 알림, 상태별 후보 목록. `/candidate/<지문>`은 근거와 상태 이력
+- `--addr`의 호스트는 `127.0.0.1`만 받음. `localhost`, `[::1]`, `0.0.0.0`은 종료 코드 2
+- 인증이 없어 같은 기기의 다른 계정도 열 수 있음. 여러 사람이 쓰는 기기에서는 켜지 않음
+- `GET`, `HEAD`만 받고, `Host`가 `--addr`과 다르면 403. 스크립트, 외부 글꼴, 외부 이미지가 없음
+- 저장소는 요청마다 읽기 전용으로 열고 닫음. 파일을 만들거나 스키마를 올리지 않음. 옛 스키마의 파일은 쓰는 명령을 한 번 돌려야 읽힘
+- WAL 파일이라 읽을 때 DB 옆에 `-shm`, `-wal`이 생길 수 있고, 없으면 디렉터리에 쓸 수 있어야 함
+- 근거는 `--candidates` 파일에서 지문이 같은 후보의 것. 파일이나 지문이 없으면 「근거 없음」
+- 제안 링크는 `<--proposal-base>?candidate=<지문>`. `https` 주소나 `http://127.0.0.1`만 받음. 주지 않으면 `propose issue` 명령을 글로 보임. 링크를 받는 쪽은 아직 없음
+- 화면은 제안을 만들지 않고 `open` 후보에만 제안 안내를 보임
+- 오류 화면에는 경로와 원인이 없음. 원인은 stderr
+- 종료 코드: 0 SIGINT·SIGTERM으로 닫음, 1 포트를 열지 못함, 2 인자·규칙 파일 오류
+- 판정과 쓰기가 없어 실행 기록을 남기지 않음
 
 ## 알림 초동 카드
 
@@ -492,4 +516,5 @@ go test -race ./...
 - Collector 0.167.0의 file exporter에 OTLP 로그 5건을 보내 만든 파일에 `log-errors`를 두 번 실행해 후보 1건 뒤 0건을 확인함. 실제 운영 로그의 후보 품질은 확인하지 못함
 - 같은 로그 줄이 두 파일에 있으면 두 번 셈. 로그 `trace_id`로 근거를 붙이지 않음. 문장을 실행 중에 만드는 코드는 `not_found`
 - `rules/logs.yaml`의 `max_new_per_week` 밖의 값은 가정값
+- `serve`, `screen`, 읽기 전용 열기: `httptest`와 합성 저장소로 렌더링, 이스케이프, `Host`·메서드 거부, 응답 헤더, 쓰기 거부를 `go test -race`로 확인함. arm64 macOS에서 `127.0.0.1:20081`에 띄워 `curl`로 200·403·405와 후보 상세를 확인함. 브라우저에서 CSP와 스타일 적용은 확인하지 못함
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

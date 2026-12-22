@@ -41,6 +41,8 @@ const usage = `사용법:
   opsboard propose issue --state-db <파일> --targets <파일> --fingerprint <지문> --by person:<id> --out-dir <디렉터리>
       [--candidates <파일>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope internal [--spans-out out/spans.jsonl]
+  opsboard serve --addr 127.0.0.1:<포트> --db <파일> --state-db <파일> --collect-rules <파일> [--alerts-db <파일>]
+      [--candidates <파일>] [--proposal-base <URL>]
   opsboard vote --alerts-db <파일> --fingerprint <지문> --occurrence <번호> --by person:<id> --value <needed|not_needed>
       [--scores-out out/scores.jsonl] [--out <파일>] [--timeout 10m]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
@@ -79,6 +81,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return logErrors(ctx, args[1:], e)
 		case "propose":
 			return propose(ctx, args[1:], e)
+		case "serve":
+			return serve(ctx, args[1:], e)
 		case "vote":
 			return vote(ctx, args[1:], e)
 		case "state":

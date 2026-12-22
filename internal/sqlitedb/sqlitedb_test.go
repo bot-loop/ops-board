@@ -119,3 +119,91 @@ func TestOpenLeavesForeignFileUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// written은 step1을 적용한 파일이다.
+func written(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "s?%.db")
+	db, err := Open(t.Context(), path, []string{step1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func openReadOnly(t *testing.T, path string, version int) (*sql.DB, error) {
+	t.Helper()
+	db, err := OpenReadOnly(t.Context(), path, version)
+	if err == nil {
+		t.Cleanup(func() { _ = db.Close() })
+	}
+	return db, err
+}
+
+func TestOpenReadOnlyRejectsWrite(t *testing.T) {
+	db, err := openReadOnly(t, written(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := number(t, db, "SELECT count(*) FROM a"); n != 0 {
+		t.Fatal(n)
+	}
+	for _, q := range []string{"INSERT INTO a VALUES (1)", "CREATE TEMP TABLE x (v)"} {
+		if _, err := db.ExecContext(t.Context(), q); err == nil {
+			t.Errorf("%s: 성공", q)
+		}
+	}
+	// query_only를 꺼도 mode=ro가 막는다.
+	if _, err := db.ExecContext(t.Context(), "PRAGMA query_only = 0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO a VALUES (1)"); err == nil {
+		t.Error("query_only를 끈 뒤 쓰기 성공")
+	}
+}
+
+func TestOpenReadOnlyDoesNotCreate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "none.db")
+	if _, err := openReadOnly(t, path, 0); err == nil {
+		t.Error("없는 파일을 엶")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("파일이 생김: %v", err)
+	}
+}
+
+func TestOpenReadOnlyDoesNotUpgrade(t *testing.T) {
+	path := written(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openReadOnly(t, path, 2); !errors.Is(err, ErrSchema) {
+		t.Errorf("err = %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("파일이 바뀜: %v", err)
+	}
+}
+
+func TestOpenReadOnlySeesWriter(t *testing.T) {
+	path := written(t)
+	w, err := open(t, path, []string{step1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := openReadOnly(t, path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ExecContext(t.Context(), "INSERT INTO a VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	if n := number(t, r, "SELECT count(*) FROM a"); n != 1 {
+		t.Errorf("새 행 %d개", n)
+	}
+}

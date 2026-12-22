@@ -34,8 +34,8 @@ type Store struct {
 	mapping mapping.IndexMapping
 }
 
-// Open은 파일이 없으면 만들고, 있으면 옛 스키마를 올린 뒤 상대 오차를 대조한다.
-func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
+// newStore는 설정을 검사해 아직 파일을 열지 않은 Store를 만든다.
+func newStore(cfg Config) (*Store, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -43,7 +43,15 @@ func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadConfig, err)
 	}
-	s := &Store{cfg: cfg, mapping: m}
+	return &Store{cfg: cfg, mapping: m}, nil
+}
+
+// Open은 파일이 없으면 만들고, 있으면 옛 스키마를 올린 뒤 상대 오차를 대조한다.
+func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
+	s, err := newStore(cfg)
+	if err != nil {
+		return nil, err
+	}
 	s.db, err = sqlitedb.Open(ctx, path, steps, s.checkMeta)
 	switch {
 	case err == nil:
@@ -53,6 +61,30 @@ func Open(ctx context.Context, path string, cfg Config) (*Store, error) {
 	default:
 		return nil, fmt.Errorf("sketch: 저장소 열기: %w", err)
 	}
+}
+
+// OpenReadOnly는 있는 파일을 읽기 전용으로 연다. 스키마 버전이 다르면 ErrSchemaVersion이다.
+func OpenReadOnly(ctx context.Context, path string, cfg Config) (*Store, error) {
+	s, err := newStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.db, err = sqlitedb.OpenReadOnly(ctx, path, len(steps))
+	switch {
+	case errors.Is(err, sqlitedb.ErrSchema):
+		return nil, fmt.Errorf("%w: %w", ErrSchemaVersion, err)
+	case err != nil:
+		return nil, fmt.Errorf("sketch: 저장소 열기: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("sketch: 트랜잭션 시작: %w", err), s.db.Close())
+	}
+	err = s.checkMeta(ctx, tx, false)
+	if err = errors.Join(err, tx.Rollback()); err != nil {
+		return nil, errors.Join(fmt.Errorf("sketch: 저장소 열기: %w", err), s.db.Close())
+	}
+	return s, nil
 }
 
 // checkMeta는 새 DB에 상대 오차를 적고, 있던 DB는 설정과 대조한다.
