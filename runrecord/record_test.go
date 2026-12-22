@@ -2,6 +2,7 @@ package runrecord
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -150,10 +151,14 @@ func TestSpanFingerprintLimit(t *testing.T) {
 	}
 }
 
-func TestAppend(t *testing.T) {
+func TestOpenAppend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out", "spans.jsonl")
 	for _, id := range []string{"a", "b"} {
-		if err := Append(path, record.Span{"bot.id": id}); err != nil {
+		f, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(Append(f, record.Span{"bot.id": id}), f.Close()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,8 +166,8 @@ func TestAppend(t *testing.T) {
 	if err != nil || !bytes.Equal(got, []byte(`{"bot.id":"a"}`+"\n"+`{"bot.id":"b"}`+"\n")) {
 		t.Fatalf("%q %v", got, err)
 	}
-	if err := Append(filepath.Join(path, "x"), record.Span{}); err == nil {
-		t.Error("파일 아래 경로에 씀")
+	if _, err := Open(filepath.Join(path, "x")); err == nil {
+		t.Error("파일 아래 경로를 엶")
 	}
 }
 

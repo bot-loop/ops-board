@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -154,20 +155,20 @@ func own(r Run) (record.Span, error) {
 	return s, errors.Join(errs...)
 }
 
-// Append는 s를 path 끝에 JSON 한 줄로 붙인다. 폴더가 없으면 만든다.
-func Append(path string, s record.Span) (err error) {
+// Open은 실행 기록 파일을 붙이기용으로 연다. 폴더가 없으면 만든다.
+func Open(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+}
+
+// Append는 s를 w에 JSON 한 줄로 붙인다.
+func Append(w io.Writer, s record.Span) error {
 	line, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	_, err = f.Write(append(line, '\n'))
+	_, err = w.Write(append(line, '\n'))
 	return err
 }

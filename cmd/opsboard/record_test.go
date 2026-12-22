@@ -9,15 +9,18 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/bot-loop/bot-record/record"
 	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/rules"
+	"github.com/bot-loop/ops-board/runrecord"
 )
 
 // spans는 실행 기록 파일의 줄을 읽는다. 숫자는 정수로 바꾼다. 파일이 없으면 nil이다.
@@ -312,6 +315,122 @@ func TestRecordedAfter(t *testing.T) {
 		})
 	if code != exitRecord || !strings.Contains(stderr.String(), "after 실패") {
 		t.Errorf("%d %s", code, stderr.String())
+	}
+	wantAttrs(t, oneSpan(t, spanFile), map[string]any{"bot.execution_status": "failure"})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// collectRun은 recorded를 직접 부를 때 쓰는 실행 사실과 job이다.
+func collectRun(after func(context.Context) error) (runrecord.Run, func(context.Context) (outcome, error)) {
+	r := recordFlags{botVersion: "test", trigger: "schedule", dataScope: "internal"}.run("collect")
+	r.TaskKey = "collect:t"
+	return r, func(context.Context) (outcome, error) {
+		return outcome{code: exitOK, body: []byte("body"), after: after,
+			counts: map[string]int64{"files": 1, "documents": 0, "duplicate_documents": 0, "spans": 0, "accepted": 0,
+				"rejected": 0, "export_rows": 0, "empty_windows": 0},
+			fingerprints: []string{"f1"},
+			proposed:     &record.ProposedAction{Action: "create_issue", Target: "a", Reason: "r"},
+		}, nil
+	}
+}
+
+// 결과를 쓰지 못한 실행은 success로 남기지 않고, after를 부르지 않는다.
+func TestRecordedResultWriteFailure(t *testing.T) {
+	broken := writerFunc(func([]byte) (int, error) { return 0, errors.New("broken") })
+	for name, c := range map[string]struct {
+		out, msg string
+	}{
+		"stdout": {"", "결과 쓰기: broken"},
+		"out":    {filepath.Join(t.TempDir(), "no", "out.json"), "임시 파일"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, job := collectRun(func(context.Context) error { t.Error("after를 부름"); return nil })
+			spanFile := filepath.Join(t.TempDir(), "spans.jsonl")
+			var stderr strings.Builder
+			code := recorded(t.Context(), env{Stdout: broken, Stderr: &stderr, Now: time.Now}, r, spanFile, c.out, job)
+			if code != exitRecord || !strings.Contains(stderr.String(), c.msg) {
+				t.Fatalf("%d %s", code, stderr.String())
+			}
+			s := oneSpan(t, spanFile)
+			wantAttrs(t, s, map[string]any{"bot.execution_status": "failure", "bot.ops_board.files": int64(1),
+				"bot.ops_board.fingerprints": "f1"})
+			for _, k := range []string{"bot.output_ref", "bot.proposed_action"} {
+				if v, ok := s[k]; ok {
+					t.Errorf("%s = %v", k, v)
+				}
+			}
+		})
+	}
+}
+
+// Validate에 걸리는 기록이면 결과를 내지 않는다.
+func TestRecordedInvalidSpan(t *testing.T) {
+	r, job := collectRun(nil)
+	r.TaskKey = ""
+	var stdout, stderr strings.Builder
+	spanFile := filepath.Join(t.TempDir(), "spans.jsonl")
+	code := recorded(t.Context(), env{Stdout: &stdout, Stderr: &stderr, Now: time.Now}, r, spanFile, "", job)
+	if code != exitRecord || stdout.Len() != 0 || !strings.Contains(stderr.String(), "bot.task_key") {
+		t.Fatalf("%d %q %s", code, stdout.String(), stderr.String())
+	}
+}
+
+// 결과를 쓴 뒤 기록 줄을 붙이지 못하면 종료 코드 4고 after를 부르지 않는다.
+// 결과를 쓰는 사이에 FIFO의 읽는 쪽을 닫아 붙이기만 실패시킨다.
+func TestRecordedAppendFailure(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "spans.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 읽는 쪽이 있어야 쓰기용으로 열 수 있다.
+	reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := writerFunc(func(p []byte) (int, error) { return len(p), reader.Close() })
+	r, job := collectRun(func(context.Context) error { t.Error("after를 부름"); return nil })
+	var stderr strings.Builder
+	code := recorded(t.Context(), env{Stdout: stdout, Stderr: &stderr, Now: time.Now}, r, fifo, "", job)
+	if code != exitRecord || !strings.Contains(stderr.String(), "실행 기록") {
+		t.Fatalf("%d %s", code, stderr.String())
+	}
+}
+
+// mainEnv가 있으면 테스트 실행 파일이 opsboard로 동작한다.
+const mainEnv = "OPSBOARD_TEST_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(mainEnv) != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// 읽는 쪽이 닫힌 파이프에 결과를 쓰는 프로세스도 SIGPIPE로 죽지 않고 failure를 남긴다.
+func TestClosedStdoutPipe(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	spanFile := filepath.Join(t.TempDir(), "spans.jsonl")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], args(db, "2026-12-21", "--spans-out", spanFile)...)
+	cmd.Env = append(os.Environ(), mainEnv+"=1")
+	var stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = writer, &stderr
+	err = cmd.Run()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != exitRecord || !strings.Contains(stderr.String(), "결과 쓰기") {
+		t.Fatalf("%v %s", err, stderr.String())
 	}
 	wantAttrs(t, oneSpan(t, spanFile), map[string]any{"bot.execution_status": "failure"})
 }

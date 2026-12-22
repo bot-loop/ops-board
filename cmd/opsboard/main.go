@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -66,6 +68,8 @@ type env struct {
 }
 
 func main() {
+	// 닫힌 파이프에 결과를 써도 죽지 않고 쓰기 오류를 받아 실행 기록에 남긴다.
+	signal.Ignore(syscall.SIGPIPE)
 	os.Exit(run(context.Background(), os.Args[1:], env{Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Getenv: os.Getenv}))
 }
 
