@@ -23,6 +23,18 @@ var (
 	allDigits   = regexp.MustCompile(`^[0-9]+$`)
 	uuidShape   = regexp.MustCompile(`[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`)
 	hexToken    = regexp.MustCompile(`^[0-9A-Fa-f]{12,}$`)
+
+	// Werkzeug 기본 변환기의 `<변환기(인자):이름>` 꼴
+	converterBody = regexp.MustCompile(`^([a-z]+)\((.*)\):([A-Za-z_][A-Za-z0-9_]*)$`)
+	lengthArg     = regexp.MustCompile(`^(?:minlength|maxlength|length)=([0-9]+)$`)
+	// 변환기마다 받는 인자 하나의 꼴. 첫 묶음이 원시 값 검사를 받는 값이다.
+	converterArg = map[string]*regexp.Regexp{
+		"default": lengthArg,
+		"string":  lengthArg,
+		"int":     regexp.MustCompile(`^(?:(?:fixed_digits|min|max)=(-?[0-9]+)|signed=(?:True|False))$`),
+		"float":   regexp.MustCompile(`^(?:(?:min|max)=(-?[0-9]+(?:\.[0-9]+)?)|signed=(?:True|False))$`),
+		"any":     regexp.MustCompile(`^([A-Za-z0-9_.-]+)$`),
+	}
 )
 
 // CheckRoute는 라우트 템플릿이 아니면 ErrRawRoute를 돌려준다. 오류 문구에 입력값을 넣지 않는다.
@@ -89,8 +101,26 @@ func placeholderBody(open byte, body string) bool {
 	if body == "$" {
 		return true
 	}
+	if m := converterBody.FindStringSubmatch(body); open == '<' && m != nil {
+		return converterArgs(m[1], m[2]) && !looksLikeID(m[3])
+	}
 	m := bracketName.FindStringSubmatch(body)
 	return m != nil && !looksLikeID(m[1]) && nameSuffix(m[2])
+}
+
+// converterArgs는 변환기 인자가 모두 아는 꼴이고 원시 값이 아닌지 본다. 모르는 변환기는 거부한다.
+func converterArgs(converter, args string) bool {
+	re := converterArg[converter]
+	if re == nil {
+		return false
+	}
+	for _, arg := range strings.Split(args, ",") {
+		m := re.FindStringSubmatch(arg)
+		if m == nil || rawValue(m[1]) {
+			return false
+		}
+	}
+	return true
 }
 
 // nameSuffix는 자리표시자 이름 뒤에 올 수 있는 꼴인지 본다.
