@@ -29,10 +29,10 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`, `propose issue`, `propose block`, `log-errors`, `serve`, `report`만 있음 |
+| `cmd/opsboard/` | 수집·규칙·보고 CLI와 읽기 전용 화면 | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `state`, `vote`, `propose mute`, `propose issue`, `propose block`, `log-errors`, `serve`, `report`, `block-report`만 있음 |
 | `sketch/` | 엔드포인트별 시간대 DDSketch 누적 | 있음 |
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
-| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트, 음소거 제안, 로그 오류, 주간 보고, 이슈 목록, 차단 탐지만 있음 |
+| `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳, 수집 멈춤, 번레이트, 음소거 제안, 로그 오류, 주간 보고, 이슈 목록, 차단 탐지, 주간 차단 보고만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
 | `alert/` | 알림 지문, 발생, 내보낸 기록, 투표, 음소거 기록의 SQLite 저장 | 있음 |
 | `card/` | 알림 하나의 초동 카드(증거 다섯 항목) | 있음 |
@@ -40,6 +40,7 @@
 | `proposal/` | 승인받을 액션 제안 문서와 파일 제출 | `mute_alert`, `create_issue`, `block_ip` |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성, 검사, JSON Lines 저장 | 있음 |
 | `weekly/` | 주간 보고의 전환율과 p50 개선량 계산 | 있음 |
+| `blockreport/` | 차단 기록 파일 읽기와 주간 차단 보고 계산 | 있음 |
 | `screen/` | 이슈 후보와 근거의 읽기 전용 HTTP 화면 | 있음 |
 | `metrics/` | Prometheus 즉시·범위 조회와 식 만들기 | 있음 |
 | `internal/backend/` | 관측 백엔드의 읽기 전용 HTTP 조회 | 있음 |
@@ -480,9 +481,47 @@ cron 예(매분). 창보다 긴 간격으로 돌리면 그 사이의 공격을 �
 * * * * * cd /srv/ops-board && ./opsboard propose block --logs /data/access --rules rules/block.yaml --alerts-db out/alerts.db --out-dir out/proposals --out out/block.json --bot-version 0.3.0 --trigger schedule --data-scope internal
 ```
 
+## 주간 차단 보고
+
+닫힌 ISO 주의 차단 제안 수, 승인까지 걸린 시간, 적용 확인 실패, 오차단, 만료 지난 규칙을 냄. 계약은 `docs/design/v0.3.md`의 #17 절.
+
+```sh
+go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json --alerts-db out/alerts.db \
+  --rules rules/block-report.yaml --bot-version 0.1.0 --trigger human --data-scope internal [--out out/block-report.json]
+```
+
+- 낸 제안은 `propose block`이 남긴 `--alerts-db`에서 읽음. 승인, 실행, 게이트웨이 규칙은 `--records` 파일에서 받음. 이 파일을 만드는 쪽(bot-loop/ops-board#16)은 아직 없음
+- 시간대와 만료 뒤 봐주는 시간(`expiry_grace`)은 `rules/block-report.yaml`. 사람이 PR로 바꿈
+
+```json
+{"schema":"ops-board.block_records.v1","as_of":"2027-01-04T00:30:00Z",
+ "proposals":[{"id":"<제안 문서 ID, 64자리 16진수>","submitted_at":"2026-12-28T01:01:00Z",
+   "approved_at":["2026-12-28T01:04:00Z","2026-12-28T01:09:00Z"],
+   "execution":{"started_at":"2026-12-28T01:09:05Z","result":"applied","readback_ok":true},
+   "wrong_block_at":null}],
+ "gateways":[{"name":"local-envoy","observed_at":"2027-01-04T00:20:00Z",
+   "rules":[{"cidr":"203.0.113.7/32","expires_at":"2026-12-28T02:09:05Z"}]}]}
+```
+
+| 필드 | 규칙 |
+|---|---|
+| `as_of` | 기록을 만든 시각. 보고 주의 끝 이상, 지금 이하 |
+| `approved_at` | 승인 시각 목록. 없으면 `[]`. 승인자는 받지 않음 |
+| `execution` | 실행하지 않았으면 `null`. `result`는 `applied`, `failed`. `readback_ok`는 확인하지 않았으면 `null` |
+| `wrong_block_at` | 오차단으로 해제 사유가 정해진 시각. 없으면 `null` |
+| `gateways` | 게이트웨이마다 한 번. `observed_at`은 보고 주의 끝 이상, `as_of` 이하. 보고 주의 제안이 쓴 게이트웨이는 모두 있어야 함 |
+| `rules` | 관리하는 규칙 전부. 사람이 따로 둔 영구 차단은 넣지 않음. 만료가 없으면 `expires_at`이 `null` |
+
+- 모든 필드가 있어야 함. 모르는 필드, 빠진 필드, 16MiB를 넘는 파일은 거부함
+- 오차단 수(`wrong_blocks`)는 하한임. 사람이 만료 전에 해제하며 이유를 적은 것만 잡힘. 만료로 끝난 잘못된 차단은 세지 못함
+- 승인은 두 번째 승인 시각의 주에 셈. 30분 안에 승인이 둘이 되지 않은 것은 제출한 주의 `unapproved`
+- `execution`은 `readback_failed`, `apply_failed`, `readback_unknown`, `applied` 순으로 하나에만 셈. 확인하지 않은 적용은 성공이 아님
+- `overdue`는 주와 무관하게 `observed_at`에 남아 있던 규칙
+- 종료 코드: 0 보고를 냄(경고가 있어도 0), 1 기록 파일이나 저장소 실패, 2 인자·규칙 파일 오류와 닫히지 않은 주, 4 실행 기록이나 결과 저장 실패
+
 ## 실행 기록
 
-`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `propose issue`, `propose block`, `log-errors`, `report`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `propose issue`, `propose block`, `log-errors`, `report`, `block-report`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
 - 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`, `propose issue`, `propose block`). span을 못 남기면 결과를 내지 않고 종료 코드 4
@@ -495,15 +534,15 @@ cron 예(매분). 창보다 긴 간격으로 돌리면 그 사이의 공격을 �
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`, `propose-issue:<후보 지문>`, `log-errors:<ISO 주>`, `report:<ISO 주>`, `propose-block:<창 끝>`. 다시 실행해도 같은 값 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`, `propose-issue:<후보 지문>`, `log-errors:<ISO 주>`, `report:<ISO 주>`, `propose-block:<창 끝>`, `block-report:<ISO 주>`. 다시 실행해도 같은 값 |
 | `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5, `propose mute`와 `propose block`이 파라미터를 거부한 종료 코드 1 포함) |
-| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`, `rules/logs.yaml`, `rules/issue-targets.yaml`, `rules/report.yaml`, `rules/block.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
+| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`, `rules/logs.yaml`, `rules/issue-targets.yaml`, `rules/report.yaml`, `rules/block.yaml`, `rules/block-report.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `propose-issue`, `propose-block`, `log-errors`, `report` |
+| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `propose-issue`, `propose-block`, `log-errors`, `report`, `block-report` |
 | `bot.proposed_action` | `propose`가 제안을 냈을 때만. 액션, 대상(`mute`는 `alert:<지문>`, `issue`는 저장소나 프로젝트, `block`은 차단 대상 대역), 규칙 id·버전·지문 |
 | `bot.on_behalf_of` | `propose issue`의 `--by` |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `propose-issue`: `proposed`. `propose-block`: `records`, `dropped`, `clients`, `targets`, `excluded`, `over_limit`, `cooling_down`, `waiting`, `proposed`, `rejected`, `notices`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `report`: `new`, `returned`, `converted`, `deltas`, `pending`, `notices`, `scores`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `propose-issue`: `proposed`. `propose-block`: `records`, `dropped`, `clients`, `targets`, `excluded`, `over_limit`, `cooling_down`, `waiting`, `proposed`, `rejected`, `notices`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `report`: `new`, `returned`, `converted`, `deltas`, `pending`, `notices`, `scores`. `block-report`: `proposed`, `missing`, `approved`, `unapproved`, `apply_failed`, `readback_failed`, `readback_unknown`, `wrong_blocks`, `overdue`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -607,3 +646,4 @@ go test -race ./...
 - `max_targets`를 넘은 대상은 알림이 없어 제안하지 않음. 요청이 많은 대상이 상한만큼 계속 남으면 그 아래 대상은 제안되지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 - `opsboard report`: 합성 span과 고정 후보·이슈 목록으로 골든 출력, 병합 p50, 보관 기간 뒤의 비교, 다시 실행의 같은 Score id를 `go test -race`로 확인함. 실제 1주 보고는 운영 자료와 이슈 목록 파일이 없어 하지 못함. `ops-board.issues.v1`을 만드는 쪽은 아직 없음
+- `block-report`: 고정 기록 파일과 합성 제안으로 골든 출력, 서울 시간대의 주 경계, 만료 경계, 승인·실행 분류, 낡거나 빠진 기록의 거부를 `go test -race`로 확인함. 실제 적용 기록으로 만든 보고는 #16과 bot-loop/bot-guard#20이 없어 하지 못함. 게이트웨이 규칙 목록의 실제 형식도 확인하지 못함

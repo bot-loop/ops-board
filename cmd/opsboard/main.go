@@ -19,6 +19,8 @@ const (
 )
 
 const usage = `사용법:
+  opsboard block-report --week <2006-W01> --records <파일> --alerts-db <파일> --rules <파일> [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard burn --prometheus <URL> --rules <파일> --alerts-db <파일> [--alertmanager <URL>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
     (토큰은 환경 변수 OPSBOARD_PROMETHEUS_TOKEN, OPSBOARD_ALERTMANAGER_TOKEN)
@@ -70,6 +72,8 @@ func main() {
 func run(ctx context.Context, args []string, e env) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "block-report":
+			return blockReport(ctx, args[1:], e)
 		case "burn":
 			return burn(ctx, args[1:], e)
 		case "card":
