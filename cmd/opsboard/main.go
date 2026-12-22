@@ -19,6 +19,7 @@ const (
 const usage = `사용법:
   opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--tempo <URL>] [--out <파일>] [--timeout 10m]
     (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
+  opsboard cache-cost --db <파일> --rules <파일> --owners <파일> --from <RFC3339> --to <RFC3339> [--top 10] [--tempo <URL>] [--out <파일>] [--timeout 10m]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
   opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
   opsboard state issued --state-db <파일> --fingerprint <지문> --by <누구> --ref <참조>
@@ -41,6 +42,8 @@ func run(ctx context.Context, args []string, e env) int {
 		switch args[0] {
 		case "candidates":
 			return candidates(ctx, args[1:], e)
+		case "cache-cost":
+			return cacheCost(ctx, args[1:], e)
 		case "state":
 			return state(ctx, args[1:], e)
 		}

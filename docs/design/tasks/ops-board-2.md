@@ -231,8 +231,9 @@ type Report struct {
 - DSN은 `net/url`로 만듦(경로의 `?`, `%` 이스케이프): `_pragma=busy_timeout(5000)`, `_pragma=journal_mode(WAL)`, `_pragma=synchronous(FULL)`, `_txlock=immediate`. `SetMaxOpenConns(1)`
 - 새 파일 권한은 `0600`. 상위 디렉터리는 만들지 않음
 - WAL은 네트워크 파일 시스템에서 동작하지 않음(<https://www.sqlite.org/wal.html>). 로컬 디스크나 단일 노드 볼륨에 둠
-- 스키마 버전은 `PRAGMA user_version = 1`. 표 생성, `meta` 행 삽입, 버전 기록을 한 트랜잭션에서 함
-- `user_version`이 0인데 표가 이미 있거나, 1이 아닌 다른 값이면 `ErrSchemaVersion`
+- 스키마 버전은 `PRAGMA user_version`. 지금 값은 2이고 캐시 표를 더한 단계가 2임(#6). 표 생성, `meta` 행 삽입, 버전 기록을 한 트랜잭션에서 함
+- 1인 파일은 열 때 2로 올림. 실패하면 롤백되어 1 그대로
+- `user_version`이 0인데 표가 이미 있거나, 2보다 크면 `ErrSchemaVersion`
 
 ```sql
 CREATE TABLE meta (
@@ -270,6 +271,33 @@ CREATE TABLE ingested_document (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX ingested_document_at ON ingested_document (ingested_at);
+```
+
+2단계(`sketch/schema_v2.sql`)가 더하는 표. 판정 규칙과 상한은 `docs/design/v0.1.md`의 #6 절.
+
+```sql
+CREATE TABLE cache_window (
+  window_start INTEGER NOT NULL CHECK (window_start % 3600 = 0),
+  service      TEXT    NOT NULL,
+  key_prefix   TEXT    NOT NULL,
+  hits         INTEGER NOT NULL CHECK (hits >= 0),
+  misses       INTEGER NOT NULL CHECK (misses >= 0),
+  hit_ns       INTEGER NOT NULL CHECK (hit_ns >= 0),
+  miss_ns      INTEGER NOT NULL CHECK (miss_ns >= 0),
+  PRIMARY KEY (window_start, service, key_prefix),
+  CHECK (hits + misses > 0)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE cache_stats (
+  window_start INTEGER PRIMARY KEY CHECK (window_start % 3600 = 0),
+  received     INTEGER NOT NULL,
+  accepted     INTEGER NOT NULL,
+  no_service   INTEGER NOT NULL,
+  bad_prefix   INTEGER NOT NULL,
+  no_hit       INTEGER NOT NULL,
+  key_limit    INTEGER NOT NULL,
+  CHECK (received = accepted + no_service + bad_prefix + no_hit + key_limit)
+) STRICT;
 ```
 
 - 시각은 유닉스 초(UTC)

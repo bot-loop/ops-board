@@ -23,6 +23,8 @@ type Report struct {
 	BadTime, TooOld, TooNew                          int64
 	NoService, NoRoute, RawRoute, NoMethod, KeyLimit int64
 	Accepted                                         int64
+	// Cache는 캐시 span의 판정이다. 캐시 span은 위에서 NotServer로도 센다.
+	Cache CacheReport
 }
 
 type spanID struct{ trace, span string }
@@ -47,6 +49,9 @@ type ingest struct {
 	report  Report
 	seen    map[spanID]bool
 	windows map[int64]*openWindow
+	// 캐시 span은 서버 span의 중복 확인과 창을 건드리지 않는다.
+	cacheSeen    map[spanID]bool
+	cacheWindows map[int64]*cacheWindow
 }
 
 // IngestOTLP는 r 전체를 트랜잭션 하나로 넣는다. 오류면 아무것도 저장하지 않고 빈 Report를 돌려준다.
@@ -57,7 +62,8 @@ func (s *Store) IngestOTLP(ctx context.Context, r io.Reader, now time.Time) (Rep
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	in := &ingest{s: s, tx: tx, now: now, seen: map[spanID]bool{}, windows: map[int64]*openWindow{}}
+	in := &ingest{s: s, tx: tx, now: now, seen: map[spanID]bool{}, windows: map[int64]*openWindow{},
+		cacheSeen: map[spanID]bool{}, cacheWindows: map[int64]*cacheWindow{}}
 	br := bufio.NewReader(r)
 	for n := 1; ; n++ {
 		if err := ctx.Err(); err != nil {
@@ -78,6 +84,9 @@ func (s *Store) IngestOTLP(ctx context.Context, r io.Reader, now time.Time) (Rep
 		}
 	}
 	if err := in.save(ctx); err != nil {
+		return Report{}, err
+	}
+	if err := in.saveCache(ctx); err != nil {
 		return Report{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -145,6 +154,9 @@ func (in *ingest) span(ctx context.Context, service string, hasService bool, sp 
 	in.report.Spans++
 	if !isServer(sp) {
 		in.report.NotServer++
+		if isCache(sp) {
+			return in.cacheSpan(ctx, service, hasService, sp)
+		}
 		return nil
 	}
 	if sp.TraceID != "" && sp.SpanID != "" {

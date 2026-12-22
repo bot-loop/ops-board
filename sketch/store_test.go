@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/DataDog/sketches-go/ddsketch"
+
+	"github.com/bot-loop/ops-board/internal/sqlitedb"
 )
 
 var (
@@ -425,10 +427,10 @@ func TestReportCountsAddUp(t *testing.T) {
 	d := doc(dup, get("x", "/b"), get("", "/a"), get("x", "/1"))
 	lines := d + "\n" + doc(dup) // 둘째 문서의 spanId를 첫 span의 것으로 바꿈
 	repeated := strings.Replace(lines, fmt.Sprintf(`"spanId":"%d"`, lastSpanID), fmt.Sprintf(`"spanId":"%d"`, lastSpanID-4), 1)
-	r := ingestDoc(t, s, repeated)
+	r := ingestDoc(t, s, repeated+"\n"+cacheDoc(item(true, 1)))
 	sum := r.NotServer + r.DuplicateSpans + r.BadTime + r.TooOld + r.TooNew +
 		r.NoService + r.NoRoute + r.RawRoute + r.NoMethod + r.KeyLimit + r.Accepted
-	if r.Spans != 5 || sum != r.Spans || r.DuplicateSpans != 1 || r.KeyLimit != 1 || r.NoService != 1 || r.RawRoute != 1 {
+	if r.Spans != 6 || sum != r.Spans || r.NotServer != 1 || r.Cache.Accepted != 1 || r.DuplicateSpans != 1 || r.KeyLimit != 1 || r.NoService != 1 || r.RawRoute != 1 {
 		t.Fatalf("report = %+v", r)
 	}
 }
@@ -445,11 +447,65 @@ func TestOpenRejectsMismatch(t *testing.T) {
 	if _, err := Open(t.Context(), path, cfg); !errors.Is(err, ErrAccuracyMismatch) {
 		t.Errorf("err = %v", err)
 	}
-	if _, err := s.db.ExecContext(t.Context(), "PRAGMA user_version = 2"); err != nil {
+	if _, err := s.db.ExecContext(t.Context(), fmt.Sprintf("PRAGMA user_version = %d", len(steps)+1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(t.Context(), path, DefaultConfig()); !errors.Is(err, ErrSchemaVersion) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// v1은 캐시 표가 없던 때의 저장소 파일을 만든다.
+func v1(t *testing.T, extra ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sqlitedb.Open(t.Context(), path, steps[:1], (&Store{cfg: DefaultConfig()}).checkMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range extra {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestOpenUpgradesV1(t *testing.T) {
+	path := v1(t, "INSERT INTO window_stats (window_start, received, accepted) VALUES (0, 1, 1)")
+	s := openAt(t, path, DefaultConfig())
+	var version, rows int
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatal(version, err)
+	}
+	if err := s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM window_stats").Scan(&rows); err != nil || rows != 1 {
+		t.Fatal("옛 자료", rows, err)
+	}
+	if r := ingestDoc(t, s, cacheDoc(item(true, 1))); r.Cache.Accepted != 1 {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+func TestOpenUpgradeRollsBack(t *testing.T) {
+	// v2의 둘째 표와 이름이 같은 표를 두어 첫 표를 만든 뒤에 실패하게 한다.
+	path := v1(t, "CREATE TABLE cache_stats (a)")
+	if _, err := Open(t.Context(), path, DefaultConfig()); err == nil {
+		t.Fatal("올리기가 성공함")
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var version, created int
+	if err := db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+		t.Fatal(version, err)
+	}
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_schema WHERE name = 'cache_window'").Scan(&created); err != nil || created != 0 {
+		t.Fatal(created, err)
 	}
 }
 

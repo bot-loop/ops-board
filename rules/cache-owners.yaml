@@ -1,0 +1,3 @@
+schema: ops-board.cache_owners.v1
+owners:
+  - {service: demo-shop, key_prefix: "item:", repository: bot-loop/ops-board, path: local/demo}
