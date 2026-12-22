@@ -234,6 +234,25 @@ func TestSpanProposeMute(t *testing.T) {
 	}
 }
 
+func TestSpanProposeIssue(t *testing.T) {
+	r := valid()
+	r.Command, r.TaskKey = "propose-issue", "propose-issue:f"
+	r.Counts = map[string]int64{"proposed": 1}
+	r.Proposed = &record.ProposedAction{Action: "create_issue", Target: "o/r", Reason: "issue-targets@v f"}
+	s, err := Span(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s["bot.proposed_action"] != `{"action":"create_issue","target":"o/r","reason":"issue-targets@v f"}` ||
+		s["bot.ops_board.proposed"] != int64(1) {
+		t.Errorf("%v", s)
+	}
+	r.Counts = map[string]int64{}
+	if _, err := Span(r); err == nil || !strings.Contains(err.Error(), "proposed") {
+		t.Fatal(err)
+	}
+}
+
 func TestSpanLogErrorsCounts(t *testing.T) {
 	counts := map[string]int64{}
 	for _, k := range []string{"records", "errors", "templates", "alerted", "known", "new", "returned", "over_limit", "unparsed"} {

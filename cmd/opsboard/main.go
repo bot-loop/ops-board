@@ -38,6 +38,9 @@ const usage = `사용법:
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope internal [--spans-out out/spans.jsonl]
   opsboard propose mute --alerts-db <파일> --rules <파일> --out-dir <디렉터리> [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope internal [--spans-out out/spans.jsonl]
+  opsboard propose issue --state-db <파일> --targets <파일> --fingerprint <지문> --by person:<id> --out-dir <디렉터리>
+      [--candidates <파일>] [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope internal [--spans-out out/spans.jsonl]
   opsboard vote --alerts-db <파일> --fingerprint <지문> --occurrence <번호> --by person:<id> --value <needed|not_needed>
       [--scores-out out/scores.jsonl] [--out <파일>] [--timeout 10m]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]

@@ -2,14 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bot-loop/ops-board/alert"
+	"github.com/bot-loop/ops-board/candidate"
+	"github.com/bot-loop/ops-board/rules"
+	"github.com/bot-loop/ops-board/sketch"
 )
 
 const muteRuleFile = "../../rules/mute.yaml"
@@ -216,5 +221,309 @@ func TestProposeMuteUsage(t *testing.T) {
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Errorf("알림 저장소를 만듦: %v", err)
+	}
+}
+
+const targetsFile = "../../rules/issue-targets.yaml"
+
+// issueFixture는 느린 후보 하나와 로그 후보 둘이 든 상태 저장소다.
+type issueFixture struct {
+	dir, db                    string
+	slow, logRoute, logNoRoute string
+}
+
+func newIssueFixture(t *testing.T) issueFixture {
+	t.Helper()
+	dir := t.TempDir()
+	f := issueFixture{dir: dir, db: filepath.Join(dir, "candidates.db")}
+	store, err := candidate.Open(t.Context(), f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	key := sketch.Key{Service: "demo-shop", Method: "GET", Route: "/orders/{id}"}
+	records, err := store.Apply(t.Context(), candidate.Evaluation{RuleID: "slow-p50", RuleVersion: "v", Report: rules.Report{
+		Date: "2026-12-21", Collected: true,
+		Endpoints: []rules.Endpoint{{Key: key, Verdict: rules.Satisfied, LevelMS: 500, SlowDays: 9}},
+	}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.slow = records[0].Fingerprint
+	logged, err := store.ApplyLogErrors(t.Context(), "silent-error", "v", "2026-12-21", 5, []candidate.LogError{
+		{Fingerprint: strings.Repeat("a", 64), Service: "demo-shop", Scope: "app", Template: "with route",
+			Method: key.Method, Route: key.Route, Count: 2, Days: 1},
+		{Fingerprint: strings.Repeat("b", 64), Service: "demo-shop", Scope: "app", Template: "no route", Count: 1, Days: 1},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range logged.New {
+		if r.Route == "" {
+			f.logNoRoute = r.Fingerprint
+		} else {
+			f.logRoute = r.Fingerprint
+		}
+	}
+	if f.logRoute == "" || f.logNoRoute == "" {
+		t.Fatalf("%+v", logged)
+	}
+	return f
+}
+
+func (f issueFixture) proposals() string { return filepath.Join(f.dir, "proposals") }
+func (f issueFixture) spans() string     { return filepath.Join(f.dir, "spans.jsonl") }
+
+func (f issueFixture) args(fingerprint string, more ...string) []string {
+	out := []string{"propose", "issue", "--state-db", f.db, "--targets", targetsFile, "--fingerprint", fingerprint,
+		"--by", "person:picker", "--out-dir", f.proposals(), "--spans-out", f.spans(), "--bot-version", "test",
+		"--trigger", "human", "--data-scope", "internal"}
+	return append(out, more...)
+}
+
+func (f issueFixture) files(t *testing.T) []string {
+	t.Helper()
+	got, err := filepath.Glob(filepath.Join(f.proposals(), "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func (f issueFixture) records(t *testing.T) []candidate.Record {
+	t.Helper()
+	store, err := candidate.Open(t.Context(), f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	got, err := store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+type issueJSON struct {
+	Schema   string
+	Proposal struct {
+		ID         string
+		OnBehalfOf string `json:"on_behalf_of"`
+		Params     struct {
+			Title    string
+			Evidence string
+		}
+	}
+}
+
+func propose1(t *testing.T, at time.Time, args []string) (issueJSON, string) {
+	t.Helper()
+	got := runAt(t, at, args...)
+	var out issueJSON
+	if got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	if err := json.Unmarshal([]byte(got.stdout), &out); err != nil {
+		t.Fatalf("%v: %+v", err, got)
+	}
+	return out, got.stdout
+}
+
+func TestProposeIssueSubmitsAndRecords(t *testing.T) {
+	f := newIssueFixture(t)
+	out, _ := propose1(t, now, f.args(f.slow))
+	if out.Schema != proposeIssueSchema || out.Proposal.OnBehalfOf != "person:picker" ||
+		out.Proposal.Params.Evidence != "endpoint:demo-shop/GET /orders/{id}" {
+		t.Errorf("%+v", out)
+	}
+	id := out.Proposal.ID
+	want := []string{filepath.Join(f.proposals(), id+".body.md"), filepath.Join(f.proposals(), id+".json")}
+	if got := f.files(t); !slices.Equal(got, want) {
+		t.Fatalf("%v", got)
+	}
+	s := oneSpan(t, f.spans())
+	if err := s.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	version, _ := s["bot.rule_version"].(string)
+	wantAttrs(t, s, map[string]any{"bot.execution_status": "success", "bot.task_key": "propose-issue:" + f.slow,
+		"bot.rule_id": "issue-targets", "bot.on_behalf_of": "person:picker", "bot.ops_board.proposed": int64(1),
+		"bot.proposed_action": `{"action":"create_issue","target":"bot-loop/ops-board","reason":"issue-targets@` + version + ` ` + f.slow + `"}`})
+}
+
+func TestProposeIssueEvidenceFromCandidates(t *testing.T) {
+	for name, c := range map[string]struct{ fingerprint, status, want string }{
+		"ok":          {"", `{"status":"ok","samples":[{"trace_id":"abc","date":"2026-12-21","duration_ms":600}]}`, "- 표본 trace `abc`: `2026-12-21`, 600ms\n"},
+		"unavailable": {"", `{"status":"unavailable","reason":"connect"}`, "- 표본 trace: `unavailable`\n"},
+		"not_in_file": {"other", `{"status":"ok"}`, "- 표본 trace: `not_in_file`\n"},
+		"no_file":     {"", "", "- 표본 trace: `not_requested`\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIssueFixture(t)
+			args := f.args(f.slow)
+			if c.status != "" {
+				fp := f.slow
+				if c.fingerprint != "" {
+					fp = c.fingerprint
+				}
+				path := filepath.Join(f.dir, "candidates.json")
+				data := `{"schema":"` + candidatesSchema + `","candidates":[{"fingerprint":"` + fp + `","evidence":` + c.status + `}]}`
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = f.args(f.slow, "--candidates", path)
+			}
+			out, _ := propose1(t, now, args)
+			body, err := os.ReadFile(filepath.Join(f.proposals(), out.Proposal.ID+".body.md"))
+			if err != nil || !strings.Contains(string(body), c.want) {
+				t.Errorf("%v:\n%s", err, body)
+			}
+		})
+	}
+}
+
+func TestProposeIssueRejects(t *testing.T) {
+	cases := map[string]struct {
+		prepare func(*testing.T, issueFixture) []string
+		code    int
+		span    bool
+		msg     string
+	}{
+		"suppressed": {decided(func(s *candidate.Store, t *testing.T, fp string) error {
+			return s.Suppress(t.Context(), fp, "picker", "이유", "2026-12-30", now)
+		}), exitUsage, true, "suppressed"},
+		"issued": {decided(func(s *candidate.Store, t *testing.T, fp string) error {
+			return s.MarkIssued(t.Context(), fp, "picker", "#1", now)
+		}), exitUsage, true, "issued"},
+		"resolved": {decided(func(s *candidate.Store, t *testing.T, fp string) error {
+			return s.Resolve(t.Context(), fp, "picker", "이유", now)
+		}), exitUsage, true, "resolved"},
+		"log_without_route": {func(_ *testing.T, f issueFixture) []string { return f.args(f.logNoRoute) },
+			exitUsage, true, "엔드포인트가 없음"},
+		"no_person": {func(_ *testing.T, f issueFixture) []string { return f.args(f.slow, "--by", "") }, exitUsage, false, "사용법"},
+		"not_person": {func(_ *testing.T, f issueFixture) []string { return f.args(f.slow, "--by", "person:Picker") },
+			exitUsage, false, "사용법"},
+		"unknown_fingerprint": {func(_ *testing.T, f issueFixture) []string { return f.args("nope") }, exitUsage, true, "모르는 지문"},
+		"unknown_service": {func(t *testing.T, f issueFixture) []string {
+			path := filepath.Join(f.dir, "targets.yaml")
+			data := "schema: ops-board.issue_targets.v1\nid: issue-targets\ntargets:\n  - {service: other, tracker: github, container: a/b}\n"
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return f.args(f.slow, "--targets", path)
+		}, exitUsage, true, "서비스의 줄이 없음"},
+		"bad_targets": {func(_ *testing.T, f issueFixture) []string { return f.args(f.slow, "--targets", muteRuleFile) },
+			exitUsage, false, "rules"},
+		"no_state_db": {func(_ *testing.T, f issueFixture) []string { return f.args(f.slow, "--state-db", f.db+".no") },
+			exitFail, true, "후보 저장소 파일"},
+		"bad_candidates": {func(_ *testing.T, f issueFixture) []string { return f.args(f.slow, "--candidates", targetsFile) },
+			exitFail, true, "candidates 파일"},
+		"other_schema": {func(t *testing.T, f issueFixture) []string {
+			path := filepath.Join(f.dir, "candidates.json")
+			if err := os.WriteFile(path, []byte(`{"schema":"ops-board.slow_candidates.v2","candidates":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return f.args(f.slow, "--candidates", path)
+		}, exitFail, true, "schema"},
+		"no_out_dir": {func(_ *testing.T, f issueFixture) []string { return f.args(f.slow, "--out-dir", "") }, exitUsage, false, "사용법"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newIssueFixture(t)
+			got := runAt(t, now, c.prepare(t, f)...)
+			if got.code != c.code || got.stdout != "" || !strings.Contains(got.stderr, c.msg) {
+				t.Errorf("%+v", got)
+			}
+			if len(f.files(t)) != 0 {
+				t.Error("문서를 냄")
+			}
+			if n := len(spans(t, f.spans())); (n == 1) != c.span {
+				t.Errorf("span %d개", n)
+			}
+			if _, err := os.Stat(f.db + ".no"); !os.IsNotExist(err) {
+				t.Errorf("저장소를 만듦: %v", err)
+			}
+		})
+	}
+}
+
+// decided는 느린 후보에 사람의 결정을 반영한 뒤의 인자를 만든다.
+func decided(decide func(*candidate.Store, *testing.T, string) error) func(*testing.T, issueFixture) []string {
+	return func(t *testing.T, f issueFixture) []string {
+		t.Helper()
+		store, err := candidate.Open(t.Context(), f.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(decide(store, t, f.slow), store.Close()); err != nil {
+			t.Fatal(err)
+		}
+		return f.args(f.slow)
+	}
+}
+
+func TestProposeIssueKeepsState(t *testing.T) {
+	f := newIssueFixture(t)
+	before := f.records(t)
+	propose1(t, now.Add(time.Hour), f.args(f.slow))
+	propose1(t, now.Add(time.Hour), f.args(f.logRoute))
+	if got := f.records(t); !reflect.DeepEqual(got, before) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestProposeIssueTwiceSameDay(t *testing.T) {
+	f := newIssueFixture(t)
+	first, _ := propose1(t, now, f.args(f.slow))
+	again, _ := propose1(t, now.Add(time.Hour), f.args(f.slow))
+	if again.Proposal.ID != first.Proposal.ID || len(f.files(t)) != 2 {
+		t.Fatalf("%v %v %v", first.Proposal.ID, again.Proposal.ID, f.files(t))
+	}
+	// 같은 날 같은 container의 다른 후보는 다른 제안이다.
+	other, _ := propose1(t, now, f.args(f.logRoute))
+	if other.Proposal.ID == first.Proposal.ID || len(f.files(t)) != 4 {
+		t.Errorf("%v %v", other.Proposal.ID, f.files(t))
+	}
+}
+
+func TestProposeIssueOmitsEmptyLabels(t *testing.T) {
+	f := newIssueFixture(t)
+	path := filepath.Join(f.dir, "targets.yaml")
+	data := "schema: ops-board.issue_targets.v1\nid: issue-targets\ntargets:\n  - {service: demo-shop, tracker: github, container: a/b, labels: []}\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, stdout := propose1(t, now, f.args(f.slow, "--targets", path))
+	doc, err := os.ReadFile(filepath.Join(f.proposals(), out.Proposal.ID+".json"))
+	if err != nil || strings.Contains(stdout, `"labels"`) || strings.Contains(string(doc), `"labels"`) {
+		t.Errorf("%v %s", err, doc)
+	}
+}
+
+func TestProposeRejectsCustomerScope(t *testing.T) {
+	f := newIssueFixture(t)
+	a := newAlertsFile(t)
+	a.noisy(t, "demo-shop-latency", 4)
+	for name, args := range map[string][]string{
+		"issue": f.args(f.slow, "--data-scope", "customer"),
+		"mute":  a.proposeArgs("--data-scope", "customer"),
+	} {
+		if got := runAt(t, now, args...); got.code != exitUsage || got.stdout != "" || !strings.Contains(got.stderr, "고객 데이터") {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if len(f.files(t)) != 0 || len(a.documents(t)) != 0 {
+		t.Error("문서를 냄")
+	}
+}
+
+func TestProposeIssueSubmitFailure(t *testing.T) {
+	f := newIssueFixture(t)
+	if got := runAt(t, now, f.args(f.slow, "--out-dir", filepath.Join(f.db, "x"))...); got.code != exitRecord {
+		t.Fatalf("%+v", got)
 	}
 }

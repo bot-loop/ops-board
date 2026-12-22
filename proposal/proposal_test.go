@@ -16,6 +16,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/bot-loop/ops-board/alert"
+	"github.com/bot-loop/ops-board/rules"
 )
 
 var now = time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
@@ -180,6 +181,65 @@ func TestActionDefinitionsMatch(t *testing.T) {
 		if limits["duration"] != maxMuteSeconds || limits["matchers"] != maxMatchers*1000+maxMatcherBytes ||
 			limits["reason"] != maxReasonBytes {
 			t.Errorf("%v", limits)
+		}
+	})
+	t.Run("create_issue", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/create_issue.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:8]) != ActionIssueVersion {
+			t.Errorf("버전 %x", sum[:8])
+		}
+		var def struct {
+			ID         string
+			Parameters []struct {
+				Name     string
+				Required bool
+				MaxItems int `yaml:"max_items"`
+				ItemByte int `yaml:"max_item_bytes"`
+				MaxBytes int `yaml:"max_bytes"`
+			}
+		}
+		if err := yaml.Load(data, &def); err != nil {
+			t.Fatal(err)
+		}
+		// 필수가 아닌 파라미터만 omitempty다.
+		var want, fields []string
+		limits := map[string]int{}
+		for _, p := range def.Parameters {
+			if !p.Required {
+				p.Name += ",omitempty"
+			}
+			want = append(want, p.Name)
+			limits[p.Name] = p.MaxBytes + p.MaxItems*1000 + p.ItemByte
+		}
+		for f := range reflect.TypeFor[IssueParams]().Fields() {
+			fields = append(fields, f.Tag.Get("json"))
+		}
+		if def.ID != ActionIssue || !slices.Equal(want, fields) {
+			t.Errorf("%s %v %v", def.ID, want, fields)
+		}
+		if limits["title"] != maxTitleBytes || limits["body"] != maxBodyBytes || limits["dedupe_key"] < sha256.Size*2 {
+			t.Errorf("%v", limits)
+		}
+		// rules가 지키는 상한. 규칙 파일 검사가 같은 값에서 갈리는지 본다.
+		for name, target := range map[string]struct {
+			container, labels int
+			label             int
+			ok                bool
+		}{
+			"at_limit":  {limits["container"], limits["labels,omitempty"] / 1000, limits["labels,omitempty"] % 1000, true},
+			"container": {limits["container"] + 1, 1, 1, false},
+			"labels":    {10, limits["labels,omitempty"]/1000 + 1, 1, false},
+			"label":     {10, 1, limits["labels,omitempty"]%1000 + 1, false},
+		} {
+			labels := slices.Repeat([]string{strings.Repeat("l", target.label)}, target.labels)
+			file := "schema: ops-board.issue_targets.v1\nid: issue-targets\ntargets:\n  - {service: s, tracker: github, container: a/" +
+				strings.Repeat("b", target.container-2) + ", labels: [" + strings.Join(labels, ", ") + "]}\n"
+			if _, err := rules.LoadIssueTargets(strings.NewReader(file)); (err == nil) != target.ok {
+				t.Errorf("%s: %v", name, err)
+			}
 		}
 	})
 }

@@ -228,6 +228,25 @@ go run ./cmd/opsboard propose mute --alerts-db out/alerts.db --rules rules/mute.
 - 종료 코드: 0 실행 완료(제안이 없어도 0), 1 저장소 실패나 거부한 파라미터(`rejected`), 2 인자·규칙 파일 오류, `--data-scope customer`, 없는 지문이나 발생(`vote`), 4 실행 기록·결과·Score·제안 저장 실패
 - 계약은 `docs/design/v0.2.md`의 #9 절
 
+## 이슈 제안
+
+```sh
+go run ./cmd/opsboard propose issue --state-db out/candidates.db --targets rules/issue-targets.yaml \
+  --fingerprint <지문> --by person:<id> --out-dir out/proposals [--candidates out/candidates.json] \
+  --bot-version 0.1.0 --trigger human --data-scope internal
+```
+
+- 사람이 후보 하나를 골랐을 때만 부름. `--by`가 `on_behalf_of`가 되고 본인 확인은 하지 않음
+- 이슈를 만들 곳은 `rules/issue-targets.yaml`의 서비스 줄. 없는 서비스는 제안할 수 없음
+- `open` 후보만 받음. 제안해도 후보 상태는 그대로. 이슈나 대기 제안이 `known` 파일에 나타나면 `candidates`가 `issued`로 옮김
+- 로그 후보는 메서드와 라우트가 있을 때만 제안함. 나머지는 사람이 이슈를 만들고 `state issued`로 남김
+- `--candidates`는 `candidates` 결과 파일. 지문이 같은 후보의 표본 trace를 본문에 넣음
+- `<out-dir>/<ID>.json`과 본문 `<ID>.body.md`를 냄. 같은 후보를 같은 날(UTC) 다시 제안하면 ID가 같고 먼저 낸 파일을 덮지 않음. 두 번째 실행의 `--by`와 본문은 파일에 반영되지 않음
+- 본문에서 밖에서 온 값은 CommonMark 코드 스팬으로 감쌈. Jira 마크업에서의 표시는 확인하지 않음
+- 제출(bot-loop/bot-runtime#29)과 이슈 생성(bot-loop/bot-guard#7)은 아직 없음
+- 종료 코드: 0 제안을 냄, 1 저장소·`candidates` 파일 실패나 상한을 넘은 본문, 2 인자·규칙 파일 오류, `--data-scope customer`, 없는 지문, `open`이 아닌 후보, 근거 없는 후보, 대상이 없는 서비스, 4 실행 기록·결과·제안 저장 실패
+- 계약은 `docs/design/v0.2.md`의 #10 절
+
 ## 알림 초동 카드
 
 알림 하나의 시계열, 대표 trace, 지난주 비교, 최근 배포, 파드 상태를 모아 JSON 하나로 냄. 모델 호출은 없고 원인 문장과 추천 문장을 만들지 않음.
@@ -356,10 +375,10 @@ service:
 
 ## 실행 기록
 
-`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `log-errors`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
+`burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `propose issue`, `log-errors`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
-- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`). span을 못 남기면 결과를 내지 않고 종료 코드 4
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 저장 → 결과 쓰기 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`, `propose issue`). span을 못 남기면 결과를 내지 않고 종료 코드 4
 - 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
 - 결과 쓰기에서 실패하면 종료 코드는 4지만 span은 이미 `success`나 `undecidable`로 남아 있음
 - `state` 명령은 span 대신 상태 파일의 `candidate_event`에, `vote`는 알림 저장소의 `vote_event`에 남음
@@ -369,14 +388,15 @@ service:
 |---|---|
 | `bot.id` | `ops-board` |
 | `bot.version`, `bot.trigger`, `bot.data_scope` | 인자 값 |
-| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`, `log-errors:<ISO 주>`. 다시 실행해도 같은 값 |
+| `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`, `propose-issue:<후보 지문>`, `log-errors:<ISO 주>`. 다시 실행해도 같은 값 |
 | `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5, `propose mute`가 파라미터를 거부한 종료 코드 1 포함) |
-| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`, `rules/logs.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
+| `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`, `rules/logs.yaml`, `rules/issue-targets.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
 | `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
-| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `log-errors` |
-| `bot.proposed_action` | `propose mute`가 제안을 냈을 때만. 액션, `alert:<지문>`, 규칙 id·버전·지문 |
-| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
+| `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `propose-issue`, `log-errors` |
+| `bot.proposed_action` | `propose`가 제안을 냈을 때만. 액션, 대상(`mute`는 `alert:<지문>`, `issue`는 저장소나 프로젝트), 규칙 id·버전·지문 |
+| `bot.on_behalf_of` | `propose issue`의 `--by` |
+| `bot.ops_board.<수>` | `candidates`: `candidates`, `new`, `returned`, `suppressed`, `issued`, `undecided`, `stopped`, `evidence_missing`. `cache-cost`: `prefixes`, `unmapped`, `evidence_missing`. `collect`: `files`, `documents`, `duplicate_documents`, `spans`, `accepted`, `rejected`, `export_rows`, `empty_windows`. `collect-check`: `problems`, `runs`, `received`, `notices`. `burn`: `slos`, `page`, `ticket`, `stopped`, `low_traffic`, `no_data`, `notices`, `muted`(`--alertmanager`가 없으면 0). `propose-mute`: `alerts`, `eligible`, `proposed`, `cooling_down`, `over_limit`, `rejected`. `propose-issue`: `proposed`. `card`: `items_ok`, `items_empty`, `items_failed`, `items_not_configured`. `log-errors`: `records`, `errors`, `templates`, `alerted`, `known`, `new`, `returned`, `over_limit`, `unparsed`. `rejected`는 집계에 넣지 못한 서버 span(시각 이상, 서비스·라우트·메서드 거부, 키 상한). 실패하면 없음 |
 | `bot.ops_board.fingerprints` | 새로 나왔거나 되돌아온 후보의 지문. 최대 50개, 넘은 수는 `fingerprints_omitted` |
 
 - `evidence_missing`은 근거 `status`가 `ok`가 아닌 후보(접두사) 수. `--tempo`를 주지 않으면 전부
@@ -467,6 +487,7 @@ go test -race ./...
 - 실제 Alertmanager에 붙여 `burn --alertmanager`를 실행해 보지는 않음. 응답 형식은 v0.35.1 openapi 기준
 - `rules/mute.yaml`의 `duration`, `cooldown`은 가정값. 실제 투표와 운영 알림으로는 확인하지 않음
 - 제안의 제출, 승인, 실행과 Score 전송은 확인하지 못함
+- `propose issue`: 합성 후보로 파라미터와 본문 골든, 상태별 거부, 본문 주입, 길이 상한, 같은 날 재실행을 `go test -race`로 확인함. bot-approval 승인에서 bot-guard 이슈 생성까지의 연결, GitHub에서의 본문 표시는 확인하지 못함
 - `log-errors`: 고정 로그와 합성 알림으로 심은 오류, 두 번 실행, 6번째 후보, 거절·되돌아옴, v1 후보 파일 올리기를 `go test -race`로 확인함
 - Collector 0.167.0의 file exporter에 OTLP 로그 5건을 보내 만든 파일에 `log-errors`를 두 번 실행해 후보 1건 뒤 0건을 확인함. 실제 운영 로그의 후보 품질은 확인하지 못함
 - 같은 로그 줄이 두 파일에 있으면 두 번 셈. 로그 `trace_id`로 근거를 붙이지 않음. 문장을 실행 중에 만드는 코드는 `not_found`
