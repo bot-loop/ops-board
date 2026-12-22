@@ -232,3 +232,28 @@ func (s *Store) Occurrences(ctx context.Context, from, to time.Time) ([]Occurren
 	}
 	return out, nil
 }
+
+// PeriodStats는 한 기간에 내보낸 알림의 수다. 투표자는 담지 않는다.
+type PeriodStats struct {
+	Page, Ticket    int // 내보낸 알림 수
+	Notified, Voted int // 알림을 내보낸 발생과, 그 가운데 표가 하나 이상인 발생
+}
+
+// PeriodStats는 [from, to)에 내보낸 알림을 센다.
+func (s *Store) PeriodStats(ctx context.Context, from, to time.Time) (PeriodStats, error) {
+	var out PeriodStats
+	err := s.db.QueryRowContext(ctx, `WITH sent AS (
+			SELECT fingerprint, number, severity FROM notice WHERE notified_at >= ? AND notified_at < ?),
+		occurred AS (SELECT DISTINCT fingerprint, number FROM sent)
+		SELECT
+			(SELECT count(*) FROM sent WHERE severity = 'page'),
+			(SELECT count(*) FROM sent WHERE severity = 'ticket'),
+			(SELECT count(*) FROM occurred),
+			(SELECT count(*) FROM occurred o WHERE EXISTS (
+				SELECT 1 FROM vote v WHERE v.fingerprint = o.fingerprint AND v.number = o.number))`,
+		from.Unix(), to.Unix()).Scan(&out.Page, &out.Ticket, &out.Notified, &out.Voted)
+	if err != nil {
+		return PeriodStats{}, fmt.Errorf("alert: 기간의 알림 읽기: %w", err)
+	}
+	return out, nil
+}

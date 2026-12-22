@@ -1,0 +1,7 @@
+schema: ops-board.report_rule.v1
+id: weekly-report
+timezone: Asia/Seoul
+conversion_lag_weeks: 2
+compare_days: 14
+issue_baseline: {days: 14}
+min_requests: 200

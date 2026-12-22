@@ -21,8 +21,11 @@ var schemaSQL string
 //go:embed schema_v2.sql
 var schemaV2SQL string
 
+//go:embed schema_v3.sql
+var schemaV3SQL string
+
 // steps의 위치 i는 user_version i를 i+1로 올린다.
-var steps = []string{schemaSQL, schemaV2SQL}
+var steps = []string{schemaSQL, schemaV2SQL, schemaV3SQL}
 
 const (
 	maxNameBytes     = 200 // --by, --ref
