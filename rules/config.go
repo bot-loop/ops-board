@@ -47,6 +47,13 @@ type Slow struct {
 		MinActiveDays int   `yaml:"min_active_days"`
 		MinRequests   int64 `yaml:"min_requests"`
 	} `yaml:"stopped"`
+	// Evidence는 후보에 붙일 trace 근거의 상한이다.
+	Evidence struct {
+		MaxCandidates      int `yaml:"max_candidates"`
+		SampleTraces       int `yaml:"sample_traces"`
+		TopSpans           int `yaml:"top_spans"`
+		SequentialMinCalls int `yaml:"sequential_min_calls"`
+	} `yaml:"evidence"`
 }
 
 type slowFile struct {
@@ -132,7 +139,36 @@ func (s Slow) validate() error {
 	if s.Stopped.MinRequests < 1 {
 		return fmt.Errorf("stopped.min_requests %d", s.Stopped.MinRequests)
 	}
+	ev := s.Evidence
+	for _, f := range []struct {
+		name        string
+		value       int
+		least, most int
+	}{
+		{"max_candidates", ev.MaxCandidates, 1, 100},
+		{"sample_traces", ev.SampleTraces, 1, 10},
+		{"top_spans", ev.TopSpans, 1, 20},
+		{"sequential_min_calls", ev.SequentialMinCalls, 2, 100},
+	} {
+		if f.value < f.least || f.value > f.most {
+			return fmt.Errorf("evidence.%s는 %d~%d: %d", f.name, f.least, f.most, f.value)
+		}
+	}
 	return nil
+}
+
+// BusinessRange는 현지 날짜 2006-01-02의 업무 시간대를 UTC로 돌려준다.
+func (s Slow) BusinessRange(date string) (from, to time.Time, err error) {
+	loc, err := time.LoadLocation(s.Timezone)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: timezone: %w", ErrBadRule, err)
+	}
+	day, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: %q", ErrBadDate, date)
+	}
+	from, to = s.businessHours(day, loc)
+	return from, to, nil
 }
 
 func (s Slow) businessDay(d time.Weekday) bool {

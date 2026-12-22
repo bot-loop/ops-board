@@ -34,8 +34,9 @@
 | `export/` | 닫힌 시간 창의 JSON Lines 내보내기(`ops-board.endpoint_window.v1`) | 있음 |
 | `rules/` | 늘 느린 곳, 번레이트, 투표, 차단 탐지 규칙 | 늘 느린 곳만 있음 |
 | `candidate/` | 후보 지문과 상태의 SQLite 저장 | 있음 |
+| `internal/otlp/` | OTLP JSON과 Tempo v2 trace 응답 해석 | 있음 |
 | `internal/sqlitedb/` | SQLite 파일 열기와 스키마 올리기 | 있음 |
-| `evidence/` | 임계 경로, 순차 호출, 캐시 미스 비용 | 계획 |
+| `evidence/` | 표본 trace의 임계 경로, 순차 호출, 캐시 미스 비용 | 임계 경로와 순차 호출만 있음 |
 | `block/` | 게이트웨이 접근 로그 해석과 차단 제안 | 계획 |
 | `local/` | OTel Collector·Tempo·Prometheus·Grafana compose, 데모 서비스, 부하 생성기 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | 있음 |
@@ -104,7 +105,7 @@ docker compose -f local/compose.yaml down -v
 ## 늘 느린 엔드포인트 후보
 
 ```sh
-go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest --state-db out/candidates.db [--known known.json] [--out out/candidates.json]
+go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --date latest --state-db out/candidates.db [--known known.json] [--tempo http://127.0.0.1:20320] [--out out/candidates.json]
 ```
 
 - 문턱값은 `rules/slow.yaml`. 사람이 PR로 바꿈
@@ -115,6 +116,15 @@ go run ./cmd/opsboard candidates --db out/sketch.db --rules rules/slow.yaml --da
 - `issued`, `suppressed` 후보는 `excluded`에 `reason`과 함께 남음
 - 종료 코드: 0 실행 완료, 1 저장소·입력 파일 실패, 2 인자·규칙 파일 오류나 마지막 판정보다 이른 날짜, 3 수집 자료가 없어 판정 불가(결과 JSON은 냄). `go run`은 0 아닌 코드를 1로 바꾸므로 구분하려면 빌드한 파일로 실행
 - 판정 규칙과 출력 형식은 `docs/design/v0.1.md`의 #3 절
+
+### trace 근거
+
+- `--tempo`를 주면 후보마다 표본 trace를 읽어 `evidence`에 임계 경로 상위 span(`top_spans`)과 순차 호출(`sequential`)을 붙임. 상한은 `rules/slow.yaml`의 `evidence`
+- 표본: 가장 최근 느린 날의 업무 시간대에서 `levels_ms[0]` 이상인 요청을 찾아 그날 p50에 가까운 순으로 고름. 없으면 앞선 느린 날(최대 3일)
+- `status`: `ok`, `no_sample`, `unavailable`(`reason` 있음), `skipped`(`max_candidates` 밖), `not_requested`
+- 조회에 실패해도 후보는 내고 종료 코드는 그대로 0. 경고는 stderr
+- 환경 변수 `OPSBOARD_TEMPO_TOKEN`: 있으면 `Authorization: Bearer`로 보냄. 이때 주소는 `https`나 `127.0.0.1`만 받음
+- 계약은 `docs/design/v0.1.md`의 #5 절
 
 ## 후보 상태
 
@@ -171,4 +181,8 @@ go test -race ./...
 - 라우트 표기가 바뀐 배포는 새 지문이 됨. 자동으로 잇지 않음
 - 거절 상한 180일은 가정값
 - `opsboard`를 주기 실행하는 구성은 아직 없음
+- `evidence`: 합성 trace와 가짜 Tempo 서버로 임계 경로, 순차 호출, ID 형식, 토큰·응답 상한·이름 가리기를 `go test -race`로 확인함
+- 로컬 스택의 Tempo 3.1.2에서 데모 `/orders/{id}` trace 하나를 읽어 `GET /stock/{id}` 순차 호출 6회가 임계 경로에 있는 것을 확인함. 만든 과거 자료가 없어 `opsboard candidates --tempo`를 실제 Tempo에 붙여 보지는 못함
+- 표본 수 등 `evidence`의 값은 가정값. 잘린 trace(`PARTIAL`) 응답, 여러 서비스에 걸친 trace의 시계 차이, 대용량 Tempo의 검색 시간은 확인하지 못함
+- Tempo가 응답하지 않으면 후보마다 30초를 기다려, 후보 20개면 `--timeout` 기본값 10분에 닿아 종료 코드 1이 됨
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함

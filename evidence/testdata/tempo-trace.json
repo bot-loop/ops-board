@@ -1,0 +1,136 @@
+{
+ "trace": {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "orders"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "spans": [
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "APBnqgupArc=",
+        "name": "GET /orders/{id}",
+        "kind": "SPAN_KIND_SERVER",
+        "startTimeUnixNano": "1766300000000000000",
+        "endTimeUnixNano": "1766300000375381000",
+        "attributes": []
+       },
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "EAAAAAAAAAE=",
+        "name": "GET /stock/{id}",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1766300000001000000",
+        "endTimeUnixNano": "1766300000063000000",
+        "attributes": [
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "inventory"
+          }
+         }
+        ],
+        "parentSpanId": "APBnqgupArc="
+       },
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "EAAAAAAAAAI=",
+        "name": "GET /stock/{id}",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1766300000063000000",
+        "endTimeUnixNano": "1766300000125000000",
+        "attributes": [
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "inventory"
+          }
+         }
+        ],
+        "parentSpanId": "APBnqgupArc="
+       },
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "EAAAAAAAAAM=",
+        "name": "GET /stock/{id}",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1766300000125000000",
+        "endTimeUnixNano": "1766300000187000000",
+        "attributes": [
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "inventory"
+          }
+         }
+        ],
+        "parentSpanId": "APBnqgupArc="
+       },
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "EAAAAAAAAAQ=",
+        "name": "GET /stock/{id}",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1766300000187000000",
+        "endTimeUnixNano": "1766300000249000000",
+        "attributes": [
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "inventory"
+          }
+         }
+        ],
+        "parentSpanId": "APBnqgupArc="
+       },
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "EAAAAAAAAAU=",
+        "name": "GET /stock/{id}",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1766300000249000000",
+        "endTimeUnixNano": "1766300000311000000",
+        "attributes": [
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "inventory"
+          }
+         }
+        ],
+        "parentSpanId": "APBnqgupArc="
+       },
+       {
+        "traceId": "CrHrzdNnZHwCfWSw4pTEfw==",
+        "spanId": "EAAAAAAAAAY=",
+        "name": "GET /stock/{id}",
+        "kind": "SPAN_KIND_CLIENT",
+        "startTimeUnixNano": "1766300000311000000",
+        "endTimeUnixNano": "1766300000373000000",
+        "attributes": [
+         {
+          "key": "server.address",
+          "value": {
+           "stringValue": "inventory"
+          }
+         }
+        ],
+        "parentSpanId": "APBnqgupArc="
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "metrics": {}
+}

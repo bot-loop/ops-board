@@ -9,3 +9,4 @@ min_slow_days: 7
 min_requests_per_day: 50
 min_requests_per_hour: 10
 stopped: {quiet_hours: 3, min_active_days: 5, min_requests: 10}
+evidence: {max_candidates: 20, sample_traces: 3, top_spans: 5, sequential_min_calls: 5}

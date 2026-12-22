@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bot-loop/ops-board/candidate"
+	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/export"
 	"github.com/bot-loop/ops-board/rules"
 	"github.com/bot-loop/ops-board/sketch"
@@ -23,8 +24,8 @@ import (
 const candidatesSchema = "ops-board.slow_candidates.v1"
 
 type candidatesOptions struct {
-	db, rules, date, stateDB, known, out string
-	timeout                              time.Duration
+	db, rules, date, stateDB, known, out, tempo string
+	timeout                                     time.Duration
 }
 
 type candidatesOutput struct {
@@ -70,6 +71,8 @@ type outputEndpoint struct {
 	New         bool        `json:"new"`      // 이 날짜에 처음 나온 후보
 	Returned    bool        `json:"returned"` // 이 날짜에 되돌아온 후보
 	ReturnCount int         `json:"return_count"`
+
+	Evidence evidence.Evidence `json:"evidence"`
 }
 
 type outputExcluded struct {
@@ -94,6 +97,7 @@ func candidates(ctx context.Context, args []string, e env) int {
 	fs.StringVar(&o.stateDB, "state-db", "", "후보 상태 저장소 파일. 없으면 만든다")
 	fs.StringVar(&o.known, "known", "", "이미 이슈가 있는 엔드포인트 파일")
 	fs.StringVar(&o.out, "out", "", "결과 파일. 없으면 stdout")
+	fs.StringVar(&o.tempo, "tempo", "", "표본 trace를 읽을 Tempo 주소. 없으면 근거를 붙이지 않는다")
 	fs.DurationVar(&o.timeout, "timeout", 10*time.Minute, "실행 상한")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -117,6 +121,14 @@ func writeCandidates(ctx context.Context, o candidatesOptions, e env) (int, erro
 	rule, err := loadRule(o.rules)
 	if err != nil {
 		return exitUsage, err
+	}
+	var traces evidence.Source
+	if o.tempo != "" {
+		t, err := evidence.NewTempo(o.tempo, e.Getenv("OPSBOARD_TEMPO_TOKEN"), nil)
+		if err != nil {
+			return exitUsage, err
+		}
+		traces = t
 	}
 	now := e.Now()
 	var known *rules.Known
@@ -151,7 +163,11 @@ func writeCandidates(ctx context.Context, o candidatesOptions, e env) (int, erro
 		}
 		return exitFail, err
 	}
-	if err := emit(o.out, buildOutput(rule, report, records, known, now), e.Stdout); err != nil {
+	out := buildOutput(rule, report, records, known, now)
+	if err := attachEvidence(ctx, traces, rule, out.Candidates, e.Stderr); err != nil {
+		return exitFail, err
+	}
+	if err := emit(o.out, out, e.Stdout); err != nil {
 		return exitFail, err
 	}
 	if !report.Collected {
@@ -182,6 +198,58 @@ func applyState(ctx context.Context, path string, rule rules.Slow, report rules.
 	}
 	return store.Apply(ctx, candidate.Evaluation{RuleID: rule.ID, RuleVersion: rule.Version, Report: report, Known: known}, now)
 }
+
+// attachEvidence는 출력 순서로 max_candidates개까지 근거를 붙인다. src가 nil이면 조회하지 않는다.
+// 조회 실패는 경고로 남기고 후보를 그대로 낸다. 전체 시간 제한을 넘긴 것만 오류다.
+func attachEvidence(ctx context.Context, src evidence.Source, rule rules.Slow, list []outputEndpoint, stderr io.Writer) error {
+	for i := range list {
+		c := &list[i]
+		switch {
+		case src == nil:
+			c.Evidence.Status = evidence.StatusNotRequested
+			continue
+		case i >= rule.Evidence.MaxCandidates:
+			c.Evidence.Status = evidence.StatusSkipped
+			continue
+		}
+		req, err := evidenceRequest(rule, *c)
+		if err != nil {
+			return err
+		}
+		c.Evidence = evidence.Collect(ctx, src, req)
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("근거 조회 중단: %w", err)
+		}
+		if c.Evidence.Status == evidence.StatusUnavailable {
+			_, _ = fmt.Fprintf(stderr, "경고: %s의 근거를 붙이지 못함: %s\n", c.ID, c.Evidence.Reason)
+		}
+	}
+	return nil
+}
+
+// evidenceRequest는 느린 날의 업무 시간대를 찾을 범위로, levels_ms[0](느린 날의 기준)을 최소 지연으로 쓴다.
+func evidenceRequest(rule rules.Slow, c outputEndpoint) (evidence.Request, error) {
+	req := evidence.Request{
+		Key:                sketch.Key{Service: c.Service, Method: c.Method, Route: c.Route},
+		MinDuration:        milliseconds(rule.LevelsMS[0]),
+		SampleTraces:       rule.Evidence.SampleTraces,
+		TopSpans:           rule.Evidence.TopSpans,
+		SequentialMinCalls: rule.Evidence.SequentialMinCalls,
+	}
+	for _, d := range c.Days {
+		if d.State != rules.DaySlow {
+			continue
+		}
+		from, to, err := rule.BusinessRange(d.Date)
+		if err != nil {
+			return evidence.Request{}, err
+		}
+		req.Days = append(req.Days, evidence.SlowDay{Date: d.Date, From: from, To: to, P50: milliseconds(d.P50MS)})
+	}
+	return req, nil
+}
+
+func milliseconds(ms float64) time.Duration { return time.Duration(ms * float64(time.Millisecond)) }
 
 // emit은 v를 JSON 하나로 낸다. HTML 이스케이프를 끈다.
 func emit(path string, v any, stdout io.Writer) error {

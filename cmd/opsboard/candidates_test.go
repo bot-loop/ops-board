@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,5 +247,133 @@ func TestCandidatesExitCodes(t *testing.T) {
 	}
 	if left, err := filepath.Glob(filepath.Join(filepath.Dir(outDir), ".*.tmp-*")); err != nil || len(left) != 0 {
 		t.Errorf("임시 파일이 남음: %v %v", left, err)
+	}
+}
+
+// evidenceRun은 token을 환경 변수로 주고 candidates를 실행한다.
+func evidenceRun(t *testing.T, token string, argv []string) result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), argv, env{Stdout: &stdout, Stderr: &stderr, Now: func() time.Time { return now },
+		Getenv: func(k string) string {
+			if k == "OPSBOARD_TEMPO_TOKEN" {
+				return token
+			}
+			return ""
+		}})
+	return result{code, stdout.String(), stderr.String()}
+}
+
+type evidenceJSON struct {
+	Candidates []struct {
+		Evidence struct {
+			Status, Reason string
+			Samples        []struct {
+				Date       string
+				Sequential []struct{ Calls int }
+			}
+		}
+	}
+}
+
+func decodeEvidence(t *testing.T, s string) (out evidenceJSON, statuses string) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		t.Fatalf("%v: %s", err, s)
+	}
+	var list []string
+	for _, c := range out.Candidates {
+		list = append(list, c.Evidence.Status)
+	}
+	return out, strings.Join(list, ",")
+}
+
+func server(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestCandidatesEvidence(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400}, load{"b", "/y", workdays, 400})
+	var queries []url.Values
+	tempo := server(t, func(w http.ResponseWriter, r *http.Request) {
+		name := "tempo-trace.json"
+		if r.URL.Path == "/api/search" {
+			name = "tempo-search.json"
+			queries = append(queries, r.URL.Query())
+		}
+		b, err := os.ReadFile("../../evidence/testdata/" + name)
+		if err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write(b)
+	})
+	rule, err := os.ReadFile(ruleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := file(t, "one.yaml", strings.Replace(string(rule), "max_candidates: 20", "max_candidates: 1", 1))
+	got := evidenceRun(t, "", []string{"candidates", "--db", db, "--rules", one, "--date", "latest", "--state-db", stateDB(db), "--tempo", tempo})
+	if got.code != exitOK || got.stderr != "" {
+		t.Fatalf("%+v", got)
+	}
+	out, statuses := decodeEvidence(t, got.stdout)
+	if statuses != "ok,skipped" {
+		t.Fatalf("statuses = %s: %s", statuses, got.stdout)
+	}
+	sample := out.Candidates[0].Evidence.Samples[0]
+	if sample.Date != "2026-12-21" || len(sample.Sequential) != 1 || sample.Sequential[0].Calls != 6 {
+		t.Errorf("sample = %+v", sample)
+	}
+	// 최근 느린 날의 업무 시간대(09~18 KST)를 levels_ms[0] 이상으로 찾는다.
+	q := queries[0]
+	if len(queries) != 1 || q.Get("start") != "1797811200" || q.Get("end") != "1797843600" ||
+		!strings.HasSuffix(q.Get("q"), "duration >= 300ms }") || !strings.Contains(q.Get("q"), `service.name = "a"`) {
+		t.Errorf("queries = %v", queries)
+	}
+}
+
+func TestCandidatesEvidenceNotRequested(t *testing.T) {
+	got := runAt(t, now, args(database(t, load{"a", "/x", workdays, 400}), "latest")...)
+	if _, statuses := decodeEvidence(t, got.stdout); got.code != exitOK || statuses != "not_requested" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCandidatesEvidenceUnavailable(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	tempo := server(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "secret-body", http.StatusInternalServerError)
+	})
+	got := evidenceRun(t, "secret-token", args(db, "latest", "--tempo", tempo))
+	out, statuses := decodeEvidence(t, got.stdout)
+	if got.code != exitOK || statuses != "unavailable" || out.Candidates[0].Evidence.Reason != "http_500" {
+		t.Fatalf("%+v", got)
+	}
+	if !strings.Contains(got.stderr, "endpoint:a/GET /x") || !strings.Contains(got.stderr, "http_500") ||
+		strings.Contains(got.stdout+got.stderr, "secret") {
+		t.Errorf("stderr = %s", got.stderr)
+	}
+}
+
+func TestCandidatesEvidenceExitCodes(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays, 400})
+	got := evidenceRun(t, "secret-token", args(db, "latest", "--tempo", "http://tempo.example:3200"))
+	if got.code != exitUsage || got.stdout != "" || !strings.Contains(got.stderr, "https") || strings.Contains(got.stderr, "secret") {
+		t.Errorf("%+v", got)
+	}
+	// 인자 오류는 실행 전이라 상태 저장소를 만들지 않는다.
+	if _, err := os.Stat(stateDB(db)); !os.IsNotExist(err) {
+		t.Errorf("상태 저장소를 만듦: %v", err)
+	}
+	// 전체 시간 제한은 근거 실패로 삼키지 않는다.
+	release := make(chan struct{})
+	tempo := server(t, func(http.ResponseWriter, *http.Request) { <-release })
+	t.Cleanup(func() { close(release) })
+	got = evidenceRun(t, "", args(db, "latest", "--tempo", tempo, "--timeout", "2s"))
+	if got.code != exitFail || got.stdout != "" || !strings.Contains(got.stderr, "근거 조회 중단") {
+		t.Errorf("%+v", got)
 	}
 }
