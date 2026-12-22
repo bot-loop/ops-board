@@ -175,6 +175,45 @@ func TestTempoEscapesQuery(t *testing.T) {
 	}
 }
 
+func TestServiceTraces(t *testing.T) {
+	var q, params string
+	c := tempo(t, "", func(w http.ResponseWriter, r *http.Request) {
+		q, params = r.URL.Query().Get("q"), r.URL.RawQuery
+		respond(fixture(t, "tempo-search.json"))(w, r)
+	})
+	in := ServiceQuery{Service: "demo-shop", MinDuration: time.Second, From: time.Unix(1000, 0), To: time.Unix(4600, 0), Limit: 20}
+	got, err := c.ServiceTraces(t.Context(), in)
+	if err != nil || len(got) != 1 || got[0].TraceID != testTraceID {
+		t.Fatal(got, err)
+	}
+	if q != `{ kind = server && resource.service.name = "demo-shop" && duration >= 1000ms }` ||
+		!strings.Contains(params, "end=4600&limit=20") || !strings.Contains(params, "&start=1000") {
+		t.Errorf("%s %s", q, params)
+	}
+	in.MinDuration, in.Error = 0, true
+	if _, err := c.ServiceTraces(t.Context(), in); err != nil || q != `{ kind = server && resource.service.name = "demo-shop" && status = error }` {
+		t.Error(q, err)
+	}
+	q, in.Error = "", false
+	if _, err := c.ServiceTraces(t.Context(), in); err == nil || q != "" {
+		t.Error("조건 없는 검색을 보냄", q, err)
+	}
+}
+
+func TestServiceTracesEscapesQuery(t *testing.T) {
+	var q string
+	c := tempo(t, "", func(w http.ResponseWriter, r *http.Request) {
+		q = r.URL.Query().Get("q")
+		respond(`{}`)(w, r)
+	})
+	if _, err := c.ServiceTraces(t.Context(), ServiceQuery{Service: `a" || true || "\`, Error: true}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{ kind = server && resource.service.name = "a\" || true || \"\\" && status = error }`; q != want {
+		t.Fatalf("q = %s", q)
+	}
+}
+
 func TestTempoRejectsTokenOverHTTP(t *testing.T) {
 	for _, u := range []string{"http://tempo.example:3200", "http://localhost:3200", "http://127.0.0.2:3200", "http://127.0.0.1.example"} {
 		if _, err := NewTempo(u, "secret", nil); err == nil || strings.Contains(err.Error(), "secret") {

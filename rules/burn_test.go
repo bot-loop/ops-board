@@ -33,6 +33,11 @@ type fakeMetrics struct {
 	at     []time.Time
 }
 
+// Range는 metrics.Querier를 만족시키기 위한 것이다. 번레이트 판정은 범위 조회를 쓰지 않는다.
+func (f *fakeMetrics) Range(context.Context, string, time.Time, time.Time, time.Duration) ([]metrics.Series, error) {
+	return nil, errors.New("범위 조회는 쓰지 않음")
+}
+
 func (f *fakeMetrics) Instant(_ context.Context, expr string, at time.Time) ([]metrics.Series, error) {
 	f.exprs, f.at = append(f.exprs, expr), append(f.at, at)
 	v, ok := f.values[expr]

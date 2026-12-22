@@ -1,0 +1,18 @@
+# 알림 초동 카드 규칙. 계약은 docs/design/v0.2.md의 #21 절.
+# 값과 데모 대상은 가정값.
+schema: ops-board.card_rule.v1
+id: alert-card
+range: 3h
+step: 5m
+compare_offset: 168h
+deploy_lookback: 24h
+sample_traces: 3
+targets:
+  - slo: demo-shop-latency
+    trace: {min_ms: 1000}
+    namespace: demo
+    deployment: demo-shop
+  - slo: demo-shop-errors
+    trace: {status: error}
+    namespace: demo
+    deployment: demo-shop

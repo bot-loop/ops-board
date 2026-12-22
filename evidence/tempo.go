@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -36,13 +37,41 @@ func quote(s string) string {
 }
 
 func traceQL(q EndpointQuery) string {
-	duration := strconv.FormatInt(q.MinDuration.Nanoseconds(), 10) + "ns"
-	if q.MinDuration%time.Millisecond == 0 {
-		duration = strconv.FormatInt(q.MinDuration.Milliseconds(), 10) + "ms"
-	}
 	method := quote(q.Method)
 	return "{ kind = server && resource.service.name = " + quote(q.Service) + " && span.http.route = " + quote(q.Route) +
-		" && (span.http.request.method = " + method + " || span.http.method = " + method + ") && duration >= " + duration + " }"
+		" && (span.http.request.method = " + method + " || span.http.method = " + method + ") && duration >= " + durationQL(q.MinDuration) + " }"
+}
+
+// ServiceQuery는 서비스 하나의 느린 요청이나 오류 요청 검색이다.
+type ServiceQuery struct {
+	Service     string
+	MinDuration time.Duration // 0이면 Error가 true여야 함
+	Error       bool
+	From, To    time.Time
+	Limit       int
+}
+
+// ServiceTraces는 trace마다 걸린 서버 span 하나를 돌려준다.
+func (t *Tempo) ServiceTraces(ctx context.Context, q ServiceQuery) ([]Match, error) {
+	if q.MinDuration <= 0 && !q.Error {
+		return nil, errors.New("evidence: MinDuration이나 Error가 필요함")
+	}
+	ql := "{ kind = server && resource.service.name = " + quote(q.Service)
+	if q.MinDuration > 0 {
+		ql += " && duration >= " + durationQL(q.MinDuration)
+	}
+	if q.Error {
+		ql += " && status = error"
+	}
+	return t.search(ctx, ql+" }", q.From, q.To, q.Limit)
+}
+
+// durationQL은 TraceQL 길이 리터럴을 만든다. ms로 떨어지지 않으면 ns로 쓴다.
+func durationQL(d time.Duration) string {
+	if d%time.Millisecond == 0 {
+		return strconv.FormatInt(d.Milliseconds(), 10) + "ms"
+	}
+	return strconv.FormatInt(d.Nanoseconds(), 10) + "ns"
 }
 
 // EndpointTraces는 Source를 만족한다. trace마다 걸린 서버 span 하나를 돌려준다.

@@ -27,6 +27,8 @@ const usage = `사용법:
     (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
   opsboard cache-cost --db <파일> --rules <파일> --owners <파일> --from <RFC3339> --to <RFC3339> [--top 10] [--tempo <URL>] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
+  opsboard card --alerts-db <파일> --fingerprint <지문> --rules <파일> --burn-rules <파일> --prometheus <URL> [--tempo <URL>] [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard collect --in <디렉터리> --db <파일> --export-dir <디렉터리> [--window 48h] [--file-mode 0640] [--keep 168h] [--out <파일>] [--timeout 10m]
       --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard collect-check --db <파일> --rules <파일> --alerts-db <파일> [--out <파일>] [--timeout 10m]
@@ -53,6 +55,8 @@ func run(ctx context.Context, args []string, e env) int {
 		switch args[0] {
 		case "burn":
 			return burn(ctx, args[1:], e)
+		case "card":
+			return alertCard(ctx, args[1:], e)
 		case "candidates":
 			return candidates(ctx, args[1:], e)
 		case "cache-cost":

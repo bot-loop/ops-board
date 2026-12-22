@@ -48,6 +48,34 @@ func TestInstant(t *testing.T) {
 	}
 }
 
+func TestRange(t *testing.T) {
+	var got string
+	p := prometheus(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		got = r.URL.Path + " " + q.Get("query") + " " + q.Get("start") + " " + q.Get("end") + " " + q.Get("step")
+		respond(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1797912000,"1"],[1797912300,"2.5"]]}]}}`)(w, r)
+	})
+	series, err := p.Range(t.Context(), "up", at.Add(-time.Hour), at, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "/api/v1/query_range up 1797908760 1797912360 300" || len(series) != 1 || len(series[0].Points) != 2 ||
+		series[0].Points[1].Value != 2.5 || series[0].Points[1].At.Unix() != 1797912300 {
+		t.Fatalf("%s %+v", got, series)
+	}
+	for name, body := range map[string]string{
+		"warnings":          `{"status":"success","warnings":["partial"],"data":{"resultType":"matrix","result":[]}}`,
+		"wrong_result_type": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"inf":               `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1,"1"],[2,"+Inf"]]}]}}`,
+	} {
+		_, err := prometheus(t, respond(body)).Range(t.Context(), "up", at, at, time.Minute)
+		var be *backend.Error
+		if !errors.As(err, &be) || be.Reason != "bad_response" {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestPrometheusRejects(t *testing.T) {
 	vector := func(value string) string {
 		return `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":` + value + `}]}}`
