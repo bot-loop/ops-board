@@ -18,6 +18,7 @@ import (
 	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/export"
 	"github.com/bot-loop/ops-board/rules"
+	"github.com/bot-loop/ops-board/runrecord"
 	"github.com/bot-loop/ops-board/sketch"
 )
 
@@ -89,6 +90,7 @@ type outputStopped struct {
 
 func candidates(ctx context.Context, args []string, e env) int {
 	var o candidatesOptions
+	var rec recordFlags
 	fs := flag.NewFlagSet("candidates", flag.ContinueOnError)
 	fs.SetOutput(e.Stderr)
 	fs.StringVar(&o.db, "db", "", "sketch 저장소 파일")
@@ -99,91 +101,139 @@ func candidates(ctx context.Context, args []string, e env) int {
 	fs.StringVar(&o.out, "out", "", "결과 파일. 없으면 stdout")
 	fs.StringVar(&o.tempo, "tempo", "", "표본 trace를 읽을 Tempo 주소. 없으면 근거를 붙이지 않는다")
 	fs.DurationVar(&o.timeout, "timeout", 10*time.Minute, "실행 상한")
+	rec.register(fs)
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if fs.NArg() > 0 || o.db == "" || o.rules == "" || o.date == "" || o.stateDB == "" || o.timeout <= 0 {
+	if fs.NArg() > 0 || o.db == "" || o.rules == "" || o.date == "" || o.stateDB == "" || o.timeout <= 0 || rec.missing() {
 		_, _ = fmt.Fprintln(e.Stderr, usage)
 		return exitUsage
 	}
-	ctx, cancel := context.WithTimeout(ctx, o.timeout)
-	defer cancel()
-
-	code, err := writeCandidates(ctx, o, e)
+	p, err := prepareCandidates(o, e)
 	if err != nil {
 		_, _ = fmt.Fprintln(e.Stderr, err)
+		return exitUsage
 	}
-	return code
+	run := rec.run("candidates")
+	if err := runrecord.Check(run); err != nil {
+		_, _ = fmt.Fprintln(e.Stderr, err)
+		return exitUsage
+	}
+	run.TaskKey, run.RuleID, run.RuleVersion = "slow-candidates:"+p.date, p.rule.ID, p.rule.Version
+	ctx, cancel := context.WithTimeout(ctx, o.timeout)
+	defer cancel()
+	return recorded(ctx, e, run, rec.spansOut, o.out, func(ctx context.Context) (outcome, error) {
+		return judgeCandidates(ctx, o, p, e)
+	})
 }
 
-// writeCandidates는 종료 코드를 돌려준다. 오류가 있으면 결과를 쓰지 않은 것이다.
-func writeCandidates(ctx context.Context, o candidatesOptions, e env) (int, error) {
-	rule, err := loadRule(o.rules)
-	if err != nil {
-		return exitUsage, err
+// candidatesPlan은 실행 전에 인자와 규칙 파일에서 정한 것이다.
+type candidatesPlan struct {
+	rule   rules.Slow
+	traces evidence.Source
+	now    time.Time
+	date   string // latest를 푼 현지 날짜
+}
+
+// prepareCandidates의 오류는 모두 인자나 규칙 파일의 오류다.
+func prepareCandidates(o candidatesOptions, e env) (p candidatesPlan, err error) {
+	if p.rule, err = loadRule(o.rules); err != nil {
+		return p, err
 	}
-	var traces evidence.Source
 	if o.tempo != "" {
 		t, err := evidence.NewTempo(o.tempo, e.Getenv("OPSBOARD_TEMPO_TOKEN"), nil)
 		if err != nil {
-			return exitUsage, err
+			return p, err
 		}
-		traces = t
+		p.traces = t
 	}
-	now := e.Now()
+	p.now, p.date = e.Now(), o.date
+	if o.date == "latest" {
+		p.date, err = rules.LatestDay(p.rule, export.LastClosed(p.now, export.DefaultGrace))
+		return p, err
+	}
+	if _, err := time.Parse(time.DateOnly, o.date); err != nil {
+		return p, fmt.Errorf("%w: %q", rules.ErrBadDate, o.date)
+	}
+	return p, nil
+}
+
+// judgeCandidates는 판정하고 상태를 반영해 결과를 만든다. 결과는 쓰지 않는다.
+func judgeCandidates(ctx context.Context, o candidatesOptions, p candidatesPlan, e env) (outcome, error) {
+	fail := func(code int, err error) (outcome, error) { return outcome{code: code}, err }
 	var known *rules.Known
 	if o.known != "" {
-		k, err := loadKnown(o.known, now)
+		k, err := loadKnown(o.known, p.now)
 		if err != nil {
-			return exitFail, err
+			return fail(exitFail, err)
 		}
 		known = &k
 	}
 	// sketch.Open은 없는 파일을 만들므로, 잘못 준 경로가 빈 저장소가 되지 않게 먼저 확인한다.
 	if _, err := os.Stat(o.db); err != nil {
-		return exitFail, fmt.Errorf("저장소 파일: %w", err)
+		return fail(exitFail, fmt.Errorf("저장소 파일: %w", err))
 	}
 	store, err := sketch.Open(ctx, o.db, sketch.DefaultConfig())
 	if err != nil {
-		return exitFail, err
+		return fail(exitFail, err)
 	}
-	report, err := evaluate(ctx, store, rule, o.date, export.LastClosed(now, export.DefaultGrace))
+	report, err := rules.EvaluateSlow(ctx, store, p.rule, p.date, export.LastClosed(p.now, export.DefaultGrace))
 	if err = errors.Join(err, store.Close()); err != nil {
 		if errors.Is(err, rules.ErrBadDate) || errors.Is(err, rules.ErrNotBusinessDay) ||
 			errors.Is(err, rules.ErrDayOpen) || errors.Is(err, sketch.ErrBadRange) {
-			return exitUsage, err
+			return fail(exitUsage, err)
 		}
-		return exitFail, err
+		return fail(exitFail, err)
 	}
 
-	records, err := applyState(ctx, o.stateDB, rule, report, known, now)
+	records, err := applyState(ctx, o.stateDB, p.rule, report, known, p.now)
 	if err != nil {
 		if errors.Is(err, candidate.ErrStaleDate) {
-			return exitUsage, err
+			return fail(exitUsage, err)
 		}
-		return exitFail, err
+		return fail(exitFail, err)
 	}
-	out := buildOutput(rule, report, records, known, now)
-	if err := attachEvidence(ctx, traces, rule, out.Candidates, e.Stderr); err != nil {
-		return exitFail, err
+	out := buildOutput(p.rule, report, records, known, p.now)
+	if err := attachEvidence(ctx, p.traces, p.rule, out.Candidates, e.Stderr); err != nil {
+		return fail(exitFail, err)
 	}
-	if err := emit(o.out, out, e.Stdout); err != nil {
-		return exitFail, err
+	body, err := encode(out)
+	if err != nil {
+		return fail(exitFail, err)
 	}
+	res := outcome{code: exitOK, body: body}
+	res.counts, res.fingerprints = summarizeCandidates(out)
 	if !report.Collected {
-		return exitUndecidable, nil
+		res.code = exitUndecidable
 	}
-	return exitOK, nil
+	return res, nil
 }
 
-func evaluate(ctx context.Context, r rules.Reader, rule rules.Slow, date string, closed time.Time) (rules.Report, error) {
-	if date == "latest" {
-		var err error
-		if date, err = rules.LatestDay(rule, closed); err != nil {
-			return rules.Report{}, err
+// summarizeCandidates는 실행 기록에 남길 수와 지문이다. 서비스와 라우트 이름은 넣지 않는다.
+func summarizeCandidates(out candidatesOutput) (map[string]int64, []string) {
+	counts := map[string]int64{
+		"candidates": int64(len(out.Candidates)), "new": 0, "returned": 0, "suppressed": 0, "issued": 0,
+		"undecided": int64(out.Undecided), "stopped": int64(len(out.Stopped)), "evidence_missing": 0,
+	}
+	var fingerprints []string
+	for _, c := range out.Candidates {
+		if c.New {
+			counts["new"]++
+		}
+		if c.Returned {
+			counts["returned"]++
+		}
+		if c.New || c.Returned {
+			fingerprints = append(fingerprints, c.Fingerprint)
+		}
+		if c.Evidence.Status != evidence.StatusOK {
+			counts["evidence_missing"]++
 		}
 	}
-	return rules.EvaluateSlow(ctx, r, rule, date, closed)
+	for _, x := range out.Excluded {
+		counts[x.Reason]++ // suppressed 또는 issued
+	}
+	return counts, fingerprints
 }
 
 // applyState는 판정을 상태 저장소에 반영한다. 판정 불가면 상태를 바꾸지 않는다.
@@ -251,15 +301,24 @@ func evidenceRequest(rule rules.Slow, c outputEndpoint) (evidence.Request, error
 
 func milliseconds(ms float64) time.Duration { return time.Duration(ms * float64(time.Millisecond)) }
 
-// emit은 v를 JSON 하나로 낸다. HTML 이스케이프를 끈다.
+// emit은 v를 JSON 하나로 낸다.
 func emit(path string, v any, stdout io.Writer) error {
+	data, err := encode(v)
+	if err != nil {
+		return err
+	}
+	return write(path, data, stdout)
+}
+
+// encode는 v를 JSON 한 줄로 만든다. HTML 이스케이프를 끈다.
+func encode(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		return fmt.Errorf("결과 만들기: %w", err)
+		return nil, fmt.Errorf("결과 만들기: %w", err)
 	}
-	return write(path, buf.Bytes(), stdout)
+	return buf.Bytes(), nil
 }
 
 func loadRule(path string) (rules.Slow, error) {

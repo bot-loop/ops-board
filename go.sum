@@ -1,5 +1,7 @@
 github.com/DataDog/sketches-go v1.4.8 h1:pFk9BNn+Rzv8IMIoPUttoOpOr3bJOqU3P6EP5wK+Lv8=
 github.com/DataDog/sketches-go v1.4.8/go.mod h1:a/wjRUqzqtGS8qRHRPDCs4EAQfmvPDZGDlMIF5mxXOE=
+github.com/bot-loop/bot-record v0.1.1 h1:gksaFPXtZ+MWwud/QSF2rRJkA8jM9sS3mq9Rbi+58P4=
+github.com/bot-loop/bot-record v0.1.1/go.mod h1:rcKb0p7zpeXF77bKhQJ6JFhRCZ14/pGNTBt4BOcaIF8=
 github.com/cenkalti/backoff/v7 v7.0.3 h1:oJlXCmDgfNcGYViwioz1cZ1kHebejP4OLfJ/gqMQVWA=
 github.com/cenkalti/backoff/v7 v7.0.3/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+Xx/3jfe30lI8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=

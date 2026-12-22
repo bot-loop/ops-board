@@ -14,12 +14,15 @@ const (
 	exitFail        = 1 // 저장소, 입력 파일, 외부 조회의 실패
 	exitUsage       = 2 // 인자나 규칙 파일 오류. 실행하지 않음
 	exitUndecidable = 3 // 수집 자료가 없어 판정 불가. 결과 JSON은 냄
+	exitRecord      = 4 // 실행 기록이나 결과를 저장하지 못함
 )
 
 const usage = `사용법:
   opsboard candidates --db <파일> --rules <파일> --date <2006-01-02|latest> --state-db <파일> [--known <파일>] [--tempo <URL>] [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
     (Tempo 토큰은 환경 변수 OPSBOARD_TEMPO_TOKEN)
   opsboard cache-cost --db <파일> --rules <파일> --owners <파일> --from <RFC3339> --to <RFC3339> [--top 10] [--tempo <URL>] [--out <파일>] [--timeout 10m]
+      --bot-version <값> --trigger <human|schedule|interject|bot> --data-scope <internal|customer> [--spans-out out/spans.jsonl]
   opsboard state list --state-db <파일> [--state open|suppressed|issued|resolved]
   opsboard state suppress --state-db <파일> --fingerprint <지문> --by <누구> --reason <이유> --until <2006-01-02>
   opsboard state issued --state-db <파일> --fingerprint <지문> --by <누구> --ref <참조>

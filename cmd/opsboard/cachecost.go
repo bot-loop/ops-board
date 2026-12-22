@@ -12,6 +12,7 @@ import (
 	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/export"
 	"github.com/bot-loop/ops-board/rules"
+	"github.com/bot-loop/ops-board/runrecord"
 	"github.com/bot-loop/ops-board/sketch"
 )
 
@@ -66,6 +67,7 @@ type outputHour struct {
 
 func cacheCost(ctx context.Context, args []string, e env) int {
 	var o cacheCostOptions
+	var rec recordFlags
 	fs := flag.NewFlagSet("cache-cost", flag.ContinueOnError)
 	fs.SetOutput(e.Stderr)
 	fs.StringVar(&o.db, "db", "", "sketch 저장소 파일")
@@ -77,66 +79,87 @@ func cacheCost(ctx context.Context, args []string, e env) int {
 	fs.StringVar(&o.tempo, "tempo", "", "표본 trace를 읽을 Tempo 주소. 없으면 임계 경로를 확인하지 않는다")
 	fs.StringVar(&o.out, "out", "", "결과 파일. 없으면 stdout")
 	fs.DurationVar(&o.timeout, "timeout", 10*time.Minute, "실행 상한")
+	rec.register(fs)
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if fs.NArg() > 0 || o.db == "" || o.rules == "" || o.owners == "" || o.from == "" || o.to == "" || o.top < 1 || o.timeout <= 0 {
+	if fs.NArg() > 0 || o.db == "" || o.rules == "" || o.owners == "" || o.from == "" || o.to == "" || o.top < 1 || o.timeout <= 0 || rec.missing() {
 		_, _ = fmt.Fprintln(e.Stderr, usage)
 		return exitUsage
 	}
-	ctx, cancel := context.WithTimeout(ctx, o.timeout)
-	defer cancel()
-
-	code, err := writeCacheCost(ctx, o, e)
+	p, err := prepareCacheCost(o, e)
 	if err != nil {
 		_, _ = fmt.Fprintln(e.Stderr, err)
+		return exitUsage
 	}
-	return code
+	run := rec.run("cache-cost")
+	if err := runrecord.Check(run); err != nil {
+		_, _ = fmt.Fprintln(e.Stderr, err)
+		return exitUsage
+	}
+	run.TaskKey, run.RuleID, run.RuleVersion = "cache-cost:"+stamp(p.from)+"/"+stamp(p.to), p.rule.ID, p.rule.Version
+	ctx, cancel := context.WithTimeout(ctx, o.timeout)
+	defer cancel()
+	return recorded(ctx, e, run, rec.spansOut, o.out, func(ctx context.Context) (outcome, error) {
+		return rankCacheCost(ctx, o, p, e)
+	})
 }
 
-// writeCacheCost는 종료 코드를 돌려준다. 오류가 있으면 결과를 쓰지 않은 것이다.
-func writeCacheCost(ctx context.Context, o cacheCostOptions, e env) (int, error) {
-	rule, err := loadRule(o.rules)
-	if err != nil {
-		return exitUsage, err
+// cacheCostPlan은 실행 전에 인자와 규칙 파일에서 정한 것이다.
+type cacheCostPlan struct {
+	rule     rules.Slow
+	owners   rules.Owners
+	traces   evidence.Source
+	from, to time.Time
+}
+
+// prepareCacheCost의 오류는 모두 인자나 규칙 파일의 오류다.
+func prepareCacheCost(o cacheCostOptions, e env) (p cacheCostPlan, err error) {
+	if p.rule, err = loadRule(o.rules); err != nil {
+		return p, err
 	}
-	owners, err := loadOwners(o.owners)
-	if err != nil {
-		return exitUsage, err
+	if p.owners, err = loadOwners(o.owners); err != nil {
+		return p, err
 	}
-	from, errFrom := time.Parse(time.RFC3339, o.from)
-	to, errTo := time.Parse(time.RFC3339, o.to)
+	var errFrom, errTo error
+	p.from, errFrom = time.Parse(time.RFC3339, o.from)
+	p.to, errTo = time.Parse(time.RFC3339, o.to)
 	if err := errors.Join(errFrom, errTo); err != nil {
-		return exitUsage, fmt.Errorf("--from, --to: %w", err)
+		return p, fmt.Errorf("--from, --to: %w", err)
 	}
-	if closed := export.LastClosed(e.Now(), export.DefaultGrace); to.After(closed) {
-		return exitUsage, fmt.Errorf("%w: --to는 닫힌 창의 끝 %s 이하", sketch.ErrBadRange, stamp(closed))
+	if closed := export.LastClosed(e.Now(), export.DefaultGrace); p.to.After(closed) {
+		return p, fmt.Errorf("%w: --to는 닫힌 창의 끝 %s 이하", sketch.ErrBadRange, stamp(closed))
 	}
-	var traces evidence.Source
 	if o.tempo != "" {
 		t, err := evidence.NewTempo(o.tempo, e.Getenv("OPSBOARD_TEMPO_TOKEN"), nil)
 		if err != nil {
-			return exitUsage, err
+			return p, err
 		}
-		traces = t
+		p.traces = t
 	}
+	return p, nil
+}
+
+// rankCacheCost는 순위를 계산해 결과를 만든다. 결과는 쓰지 않는다.
+func rankCacheCost(ctx context.Context, o cacheCostOptions, p cacheCostPlan, e env) (outcome, error) {
+	fail := func(code int, err error) (outcome, error) { return outcome{code: code}, err }
 	// sketch.Open은 없는 파일을 만들므로, 잘못 준 경로가 빈 저장소가 되지 않게 먼저 확인한다.
 	if _, err := os.Stat(o.db); err != nil {
-		return exitFail, fmt.Errorf("저장소 파일: %w", err)
+		return fail(exitFail, fmt.Errorf("저장소 파일: %w", err))
 	}
 	store, err := sketch.Open(ctx, o.db, sketch.DefaultConfig())
 	if err != nil {
-		return exitFail, err
+		return fail(exitFail, err)
 	}
-	windows, stats, err := store.CacheWindows(ctx, from, to)
+	windows, stats, err := store.CacheWindows(ctx, p.from, p.to)
 	if err = errors.Join(err, store.Close()); err != nil {
 		if errors.Is(err, sketch.ErrBadRange) {
-			return exitUsage, err
+			return fail(exitUsage, err)
 		}
-		return exitFail, err
+		return fail(exitFail, err)
 	}
 
-	out := cacheCostOutput{Schema: cacheCostSchema, From: stamp(from), To: stamp(to), Prefixes: []outputPrefix{}}
+	out := cacheCostOutput{Schema: cacheCostSchema, From: stamp(p.from), To: stamp(p.to), Prefixes: []outputPrefix{}}
 	var received int64
 	for _, s := range stats {
 		received += s.Received
@@ -149,25 +172,40 @@ func writeCacheCost(ctx context.Context, o cacheCostOptions, e env) (int, error)
 		_, _ = fmt.Fprintln(e.Stderr, "캐시 span 없음")
 	}
 	for i, c := range evidence.RankCache(windows) {
-		p := outputPrefix{
+		row := outputPrefix{
 			Service: c.Service, KeyPrefix: c.KeyPrefix, Hits: c.Hits, Misses: c.Misses, CostMS: c.CostMS, HitBaseline: c.HitBaseline,
 		}
-		if w, ok := owners.Find(c.Service, c.KeyPrefix); ok {
-			p.Repository, p.Path = &w.Repository, &w.Path
+		if w, ok := p.owners.Find(c.Service, c.KeyPrefix); ok {
+			row.Repository, row.Path = &w.Repository, &w.Path
 		}
 		for _, h := range c.Hours {
-			p.Hours = append(p.Hours, outputHour{Start: stamp(h.Start), Hits: h.Hits, Misses: h.Misses, CostMS: h.CostMS})
+			row.Hours = append(row.Hours, outputHour{Start: stamp(h.Start), Hits: h.Hits, Misses: h.Misses, CostMS: h.CostMS})
 		}
-		q := evidence.CacheMissQuery{Service: c.Service, KeyPrefix: c.KeyPrefix, From: from, To: to, Limit: rule.Evidence.SampleTraces}
-		if p.CriticalPath, err = missOnPath(ctx, traces, q, i < o.top, e.Stderr); err != nil {
-			return exitFail, err
+		q := evidence.CacheMissQuery{Service: c.Service, KeyPrefix: c.KeyPrefix, From: p.from, To: p.to, Limit: p.rule.Evidence.SampleTraces}
+		if row.CriticalPath, err = missOnPath(ctx, p.traces, q, i < o.top, e.Stderr); err != nil {
+			return fail(exitFail, err)
 		}
-		out.Prefixes = append(out.Prefixes, p)
+		out.Prefixes = append(out.Prefixes, row)
 	}
-	if err := emit(o.out, out, e.Stdout); err != nil {
-		return exitFail, err
+	body, err := encode(out)
+	if err != nil {
+		return fail(exitFail, err)
 	}
-	return exitOK, nil
+	return outcome{code: exitOK, body: body, counts: summarizeCacheCost(out)}, nil
+}
+
+// summarizeCacheCost는 실행 기록에 남길 수다.
+func summarizeCacheCost(out cacheCostOutput) map[string]int64 {
+	counts := map[string]int64{"prefixes": int64(len(out.Prefixes)), "unmapped": 0, "evidence_missing": 0}
+	for _, p := range out.Prefixes {
+		if p.Repository == nil {
+			counts["unmapped"]++
+		}
+		if p.CriticalPath.Status != evidence.StatusOK {
+			counts["evidence_missing"]++
+		}
+	}
+	return counts
 }
 
 // missOnPath는 조회 실패를 경고와 unavailable로 남긴다. 전체 시간 제한을 넘긴 것만 오류다.

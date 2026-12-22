@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"flag"
+	"fmt"
+
+	"github.com/bot-loop/ops-board/runrecord"
+)
+
+// recordFlags는 실행 기록을 남기는 명령의 공통 인자다.
+type recordFlags struct{ botVersion, trigger, dataScope, spansOut string }
+
+func (f *recordFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&f.botVersion, "bot-version", "", "실행 기록의 bot.version")
+	fs.StringVar(&f.trigger, "trigger", "", "human, schedule, interject, bot")
+	fs.StringVar(&f.dataScope, "data-scope", "", "internal 또는 customer")
+	fs.StringVar(&f.spansOut, "spans-out", "out/spans.jsonl", "실행 기록을 붙일 파일")
+}
+
+func (f recordFlags) missing() bool {
+	return f.botVersion == "" || f.trigger == "" || f.dataScope == "" || f.spansOut == ""
+}
+
+func (f recordFlags) run(command string) runrecord.Run {
+	return runrecord.Run{BotVersion: f.botVersion, Trigger: f.trigger, DataScope: f.dataScope, Command: command}
+}
+
+// outcome은 실행한 명령이 돌려주는 것이다. 오류가 함께 오면 code만 쓴다.
+type outcome struct {
+	code         int
+	body         []byte // 결과 JSON
+	counts       map[string]int64
+	fingerprints []string
+}
+
+// recorded는 job을 실행하고, 실행 기록을 남긴 뒤에만 결과를 쓴다. job이 실패해도 기록은 남긴다.
+func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string, job func(context.Context) (outcome, error)) int {
+	start := e.Now()
+	res, err := job(ctx)
+	r.Status = executionStatus(res.code, err, ctx.Err())
+	r.Latency = e.Now().Sub(start)
+	if err != nil {
+		_, _ = fmt.Fprintln(e.Stderr, err)
+	} else {
+		r.OutputRef = fmt.Sprintf("sha256:%x", sha256.Sum256(res.body))
+		r.Counts, r.Fingerprints = res.counts, res.fingerprints
+	}
+
+	span, spanErr := runrecord.Span(r)
+	if spanErr == nil {
+		spanErr = runrecord.Append(spansOut, span)
+	}
+	if spanErr != nil {
+		_, _ = fmt.Fprintf(e.Stderr, "실행 기록: %v\n", spanErr)
+		return exitRecord
+	}
+	if err != nil {
+		return res.code
+	}
+	if err := write(out, res.body, e.Stdout); err != nil {
+		_, _ = fmt.Fprintln(e.Stderr, err)
+		return exitRecord
+	}
+	return res.code
+}
+
+// executionStatus는 종료 코드를 bot.execution_status로 바꾼다.
+func executionStatus(code int, err, ctxErr error) string {
+	switch {
+	case err != nil && errors.Is(ctxErr, context.DeadlineExceeded):
+		return "timeout"
+	case err != nil:
+		return "failure"
+	case code == exitUndecidable:
+		return "undecidable"
+	}
+	return "success"
+}
