@@ -54,6 +54,7 @@ type outputPrefix struct {
 
 type outputOnPath struct {
 	Status  evidence.Status `json:"status"`
+	Reason  string          `json:"reason,omitempty"` // 연속 실패로 조회하지 않은 aborted에만
 	Checked int             `json:"checked"`
 	OnPath  int             `json:"on_path"`
 }
@@ -171,6 +172,7 @@ func rankCacheCost(ctx context.Context, o cacheCostOptions, p cacheCostPlan, e e
 	if received == 0 {
 		_, _ = fmt.Fprintln(e.Stderr, "캐시 span 없음")
 	}
+	failures := 0
 	for i, c := range evidence.RankCache(windows) {
 		row := outputPrefix{
 			Service: c.Service, KeyPrefix: c.KeyPrefix, Hits: c.Hits, Misses: c.Misses, CostMS: c.CostMS, HitBaseline: c.HitBaseline,
@@ -182,8 +184,13 @@ func rankCacheCost(ctx context.Context, o cacheCostOptions, p cacheCostPlan, e e
 			row.Hours = append(row.Hours, outputHour{Start: stamp(h.Start), Hits: h.Hits, Misses: h.Misses, CostMS: h.CostMS})
 		}
 		q := evidence.CacheMissQuery{Service: c.Service, KeyPrefix: c.KeyPrefix, From: p.from, To: p.to, Limit: p.rule.Evidence.SampleTraces}
-		if row.CriticalPath, err = missOnPath(ctx, p.traces, q, i < o.top, e.Stderr); err != nil {
+		if row.CriticalPath, err = missOnPath(ctx, p.traces, q, i < o.top, failures >= maxEvidenceFailures, e.Stderr); err != nil {
 			return fail(exitFail, err)
+		}
+		if row.CriticalPath.Status == evidence.StatusUnavailable {
+			failures++
+		} else {
+			failures = 0
 		}
 		out.Prefixes = append(out.Prefixes, row)
 	}
@@ -209,12 +216,16 @@ func summarizeCacheCost(out cacheCostOutput) map[string]int64 {
 }
 
 // missOnPath는 조회 실패를 경고와 unavailable로 남긴다. 전체 시간 제한을 넘긴 것만 오류다.
-func missOnPath(ctx context.Context, src evidence.Source, q evidence.CacheMissQuery, inTop bool, stderr io.Writer) (outputOnPath, error) {
+// abort면 조회하지 않고 unavailable(aborted)로 남긴다.
+func missOnPath(ctx context.Context, src evidence.Source, q evidence.CacheMissQuery, inTop, abort bool, stderr io.Writer) (outputOnPath, error) {
 	switch {
 	case src == nil:
 		return outputOnPath{Status: evidence.StatusNotRequested}, nil
 	case !inTop:
 		return outputOnPath{Status: evidence.StatusSkipped}, nil
+	case abort:
+		_, _ = fmt.Fprintf(stderr, "경고: %s %s의 임계 경로를 확인하지 못함: %s\n", q.Service, q.KeyPrefix, reasonAborted)
+		return outputOnPath{Status: evidence.StatusUnavailable, Reason: reasonAborted}, nil
 	}
 	got, err := evidence.MissOnPath(ctx, src, q)
 	if ctxErr := ctx.Err(); ctxErr != nil {

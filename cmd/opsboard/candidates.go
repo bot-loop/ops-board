@@ -250,10 +250,10 @@ func applyState(ctx context.Context, path string, rule rules.Slow, report rules.
 	return store.Apply(ctx, candidate.Evaluation{RuleID: rule.ID, RuleVersion: rule.Version, Report: report, Known: known}, now)
 }
 
-// Tempo 조회가 이만큼의 후보에서 연달아 실패하면 남은 후보는 조회하지 않는다.
+// Tempo 조회가 이만큼의 후보(cache-cost는 접두사)에서 연달아 실패하면 남은 것은 조회하지 않는다.
 const maxEvidenceFailures = 3
 
-// 연속 실패 때문에 조회하지 않은 후보의 reason이다.
+// 연속 실패 때문에 조회하지 않은 후보와 접두사의 reason이다.
 const reasonAborted = "aborted"
 
 // attachEvidence는 출력 순서로 max_candidates개까지 근거를 붙인다. src가 nil이면 조회하지 않는다.

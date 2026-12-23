@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,8 +185,75 @@ func TestCacheCostCriticalPathStopsOnCancel(t *testing.T) {
 	cancel()
 	var stderr bytes.Buffer
 	q := evidence.CacheMissQuery{Service: "demo-shop", KeyPrefix: "item:", From: now.Add(-time.Hour), To: now, Limit: 3}
-	got, err := missOnPath(ctx, tempo, q, true, &stderr)
+	got, err := missOnPath(ctx, tempo, q, true, false, &stderr)
 	if !errors.Is(err, context.Canceled) || got != (outputOnPath{}) || stderr.Len() != 0 {
 		t.Fatalf("%+v %v %s", got, err, &stderr)
+	}
+}
+
+// rankWith는 요청 하나의 제한 시간을 100ms로 줄인 Tempo로 접두사 n개의 순위를 내고, 순위 순서의 임계 경로 결과를 적는다.
+// 접두사는 p0:부터 비용이 큰 순서다.
+func rankWith(t *testing.T, url string, n, top int) (statuses []string, stderr string) {
+	t.Helper()
+	miss := map[string]int{}
+	for i := range n {
+		miss[fmt.Sprintf("p%d:", i)] = 1000 - 100*i
+	}
+	o := cacheCostOptions{db: cacheDB(t, miss), rules: ruleFile, owners: ownersFile,
+		from: "2026-12-21T00:00:00Z", to: "2026-12-22T00:00:00Z", top: top}
+	var warnings bytes.Buffer
+	e := env{Stderr: &warnings, Getenv: func(string) string { return "" }, Now: func() time.Time { return now }}
+	p, err := prepareCacheCost(o, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.traces, err = evidence.NewTempo(url, "", &http.Client{Timeout: 100 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rankCacheCost(t.Context(), o, p, e)
+	if err != nil || got.code != exitOK {
+		t.Fatalf("%d %v", got.code, err)
+	}
+	var out cacheCostOutput
+	if err := json.Unmarshal(got.body, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range out.Prefixes {
+		statuses = append(statuses, strings.TrimSuffix(string(row.CriticalPath.Status)+":"+row.CriticalPath.Reason, ":"))
+	}
+	if missing := got.counts["evidence_missing"]; missing != int64(n) {
+		t.Errorf("evidence_missing = %d", missing)
+	}
+	return statuses, warnings.String()
+}
+
+// 응답 없는 Tempo에는 접두사 3개까지만 묻는다. --top 밖은 중단 뒤에도 skipped다.
+func TestCacheCostStopsAfterConsecutiveFailures(t *testing.T) {
+	url, requests := hangingTempo(t)
+	got, stderr := rankWith(t, url, 6, 5)
+	want := []string{"unavailable", "unavailable", "unavailable", "unavailable:aborted", "unavailable:aborted", "skipped"}
+	if !slices.Equal(got, want) || requests.Load() != 3 {
+		t.Fatalf("요청 %d번: %v", requests.Load(), got)
+	}
+	if strings.Count(stderr, "경고:") != 5 || strings.Count(stderr, "확인하지 못함: aborted") != 2 {
+		t.Errorf("stderr = %s", stderr)
+	}
+}
+
+// 성공한 조회가 끼면 연속 실패를 처음부터 센다.
+func TestCacheCostCountsOnlyConsecutiveFailures(t *testing.T) {
+	var requests atomic.Int64
+	url := server(t, func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 3 {
+			_, _ = w.Write([]byte(`{"traces":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	got, _ := rankWith(t, url, 8, 8)
+	want := []string{"unavailable", "unavailable", "no_sample", "unavailable", "unavailable", "unavailable",
+		"unavailable:aborted", "unavailable:aborted"}
+	if !slices.Equal(got, want) || requests.Load() != 6 {
+		t.Fatalf("요청 %d번: %v", requests.Load(), got)
 	}
 }
