@@ -195,3 +195,13 @@ func TestIssueBodyLimit(t *testing.T) {
 		t.Errorf("%d바이트", len(body))
 	}
 }
+
+// 제목에는 코드 스팬이 없어 줄바꿈과 방향 제어 문자를 바꿔 한 줄로 만든다.
+func TestIssueTitleIsOneLine(t *testing.T) {
+	r := logRecord()
+	r.Template = "a\r\n## b\u2028\u202ec"
+	d, _ := newIssue(t, r, evidence.Evidence{})
+	if got := d.Params.(IssueParams).Title; got != "[오류] demo-shop a??## b??c 확인" {
+		t.Errorf("%q", got)
+	}
+}

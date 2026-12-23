@@ -127,3 +127,26 @@ func TestScanRejects(t *testing.T) {
 		}
 	}
 }
+
+// 서비스와 scope 이름은 외부 입력이라 길거나 제어 문자가 있으면 읽지 못한 것으로 센다.
+func TestScanRejectsNames(t *testing.T) {
+	limit, long := strings.Repeat("n", maxNameBytes), strings.Repeat("n", maxNameBytes+1)
+	named := func(service, scope string) string {
+		return strings.Replace(line(service, "boom", monday), `"name":"w"`, fmt.Sprintf(`"name":%q`, scope), 1)
+	}
+	for name, c := range map[string]struct {
+		service, scope   string
+		errors, unparsed int
+	}{
+		"at_limit":        {limit, limit, 1, 0},
+		"long_service":    {long, "w", 0, 1},
+		"long_scope":      {"a", long, 0, 1},
+		"control_service": {"a\nb", "w", 0, 1},
+		"control_scope":   {"a", "w\tx", 0, 1},
+	} {
+		s := scanned(t, named(c.service, c.scope))
+		if s.Errors != c.errors || s.Unparsed != c.unparsed || s.Templates() != c.errors {
+			t.Errorf("%s: errors %d unparsed %d templates %d", name, s.Errors, s.Unparsed, s.Templates())
+		}
+	}
+}

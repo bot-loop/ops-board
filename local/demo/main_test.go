@@ -319,3 +319,39 @@ func TestRunExitCodes(t *testing.T) {
 		})
 	}
 }
+
+// 끊긴 요청의 핸들러가 span을 끝내기 전에 내보내면 그 span이 빠진다.
+func TestDemoStopWaitsForHandlers(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	h, stop := gated(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	}))
+	request := func() int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		return w.Code
+	}
+	served := make(chan int, 1)
+	go func() { served <- request() }()
+	<-entered
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop()
+	}()
+	select {
+	case <-stopped:
+		t.Error("처리 중인 요청이 있는데 stop이 끝남")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-stopped
+	if code := <-served; code != http.StatusOK {
+		t.Errorf("처리 중이던 요청 = %d", code)
+	}
+	// 핸들러를 다시 부르면 닫은 entered를 또 닫아 패닉이 난다.
+	if code := request(); code != http.StatusServiceUnavailable {
+		t.Errorf("stop 뒤의 요청 = %d", code)
+	}
+}

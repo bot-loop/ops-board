@@ -56,6 +56,7 @@ type fake struct {
 
 	mu       sync.Mutex
 	requests []string
+	ranges   []string // 범위 조회와 trace 검색의 경로, 시작, 끝, 상한
 }
 
 func newFake() *fake {
@@ -79,6 +80,9 @@ func (f *fake) record(r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	if q := r.URL.Query(); q.Has("start") {
+		f.ranges = append(f.ranges, strings.Join([]string{r.URL.Path, q.Get("start"), q.Get("end"), q.Get("limit")}, " "))
+	}
 }
 
 var ownerName = regexp.MustCompile(`owner_name="([^"]*)"`)
@@ -425,6 +429,19 @@ func TestCardQueriesOnlyConfiguredBackends(t *testing.T) {
 		if r != "GET /api/v1/query" && r != "GET /api/v1/query_range" && r != "GET /api/search" {
 			t.Error(r)
 		}
+	}
+}
+
+// 시계열과 trace는 알림 range 전부터 지금까지를 읽는다. trace는 상한까지 받아 그중 긴 것을 고른다.
+func TestCardQueryRanges(t *testing.T) {
+	f := newFake()
+	rule, _ := repoRules(t)
+	build(t, f)
+	window := fmt.Sprintf("%d %d ", fired.Add(-rule.Range).Unix(), now.Unix())
+	series := "/api/v1/query_range " + window
+	search := "/api/search " + window + fmt.Sprint(rules.MaxCardTraces)
+	if want := []string{series, series, search}; !slices.Equal(f.ranges, want) {
+		t.Errorf("got %q, 기대 %q", f.ranges, want)
 	}
 }
 

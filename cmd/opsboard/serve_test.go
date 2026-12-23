@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -105,10 +107,22 @@ func TestServeShowsStores(t *testing.T) {
 			State: alert.Firing, Severity: alert.Page, Code: "burn_1h_5m"}}, now)
 	})
 
+	// 화면의 시각보다 뒤에 해제된 발생도 열린 알림이 아니다.
+	later := alert.Signal{RuleID: "slo-burn", RuleVersion: "v1", Subject: "later-subject",
+		State: alert.Firing, Severity: alert.Page, Code: "burn_1h_5m"}
+	alerts.store(t, func(s *alert.Store) error {
+		if err := s.Observe(t.Context(), []alert.Signal{later}, now); err != nil {
+			return err
+		}
+		later.State = alert.OK
+		return s.Observe(t.Context(), []alert.Signal{later}, now.Add(time.Minute))
+	})
+
 	url, _ := startServe(t, serveArgs(db, "--alerts-db", alerts.path, "--candidates", out))
 	code, list := get(t, url)
 	if code != http.StatusOK || !strings.Contains(list, "/candidate/"+fp) || !strings.Contains(list, "GET /x") ||
 		!strings.Contains(list, "open-subject") || strings.Contains(list, "resolved-subject") ||
+		strings.Contains(list, "later-subject") ||
 		!strings.Contains(list, "<p>정상</p>") {
 		t.Errorf("%d %s", code, list)
 	}
@@ -151,6 +165,18 @@ func TestServeMissingStores(t *testing.T) {
 	}
 }
 
+// 잘못 준 알림 저장소 경로는 파일을 만들지 않고 오류다. 빈 파일이 생기면 알림 없음으로 보인다.
+func TestServeOpensAlertsReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	l := loader{o: serveOptions{alertsDB: path}, now: func() time.Time { return now }}
+	if open, err := l.openAlerts(t.Context()); err == nil {
+		t.Errorf("없는 저장소를 읽음: %v", open)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("파일이 생김: %v", err)
+	}
+}
+
 func TestServeShowsUnreadableCollect(t *testing.T) {
 	db := database(t, load{"a", "/x", workdays, 400})
 	candidatesRun(t, db, "2026-12-21")
@@ -188,8 +214,14 @@ func TestServeUsage(t *testing.T) {
 		"proposal_base": serveArgs("x.db", "--proposal-base", "javascript:alert(1)"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := runAt(t, now, args...); got.code != exitUsage || got.stdout != "" || got.stderr == "" {
-				t.Fatalf("%+v", got)
+			// 검사가 빠지면 서버가 뜨므로 시간 제한으로 끝낸다.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, args, env{Stdout: &stdout, Stderr: &stderr,
+				Now: func() time.Time { return now }, Getenv: func(string) string { return "" }})
+			if code != exitUsage || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Fatalf("종료 코드 %d, stdout %q, stderr %q", code, &stdout, &stderr)
 			}
 		})
 	}

@@ -355,3 +355,20 @@ func TestEvaluateNoCollection(t *testing.T) {
 		t.Fatalf("report = %+v", r)
 	}
 }
+
+// 판정 날짜의 자정 전에 닫힌 시각이 있으면 그 뒤의 창은 slow_hours에 세지 않는다.
+func TestEvaluateSkipsOpenWindows(t *testing.T) {
+	s := testStore(t, sketch.DefaultConfig(), append(daily(orders, workdays, 10, 5, 400), load{orders, 21, 20, 5, 400})...)
+	for name, c := range map[string]struct {
+		closed time.Time
+		want   int
+	}{"at_close": {time.Date(2026, 12, 21, 18, 0, 0, 0, kst), 10}, "after_midnight": {closed, 11}} {
+		r, err := EvaluateSlow(t.Context(), s, testRule(t), date, c.closed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := endpoint(t, r, orders).SlowHours; got != c.want {
+			t.Errorf("%s: slow_hours = %d, 기대 %d", name, got, c.want)
+		}
+	}
+}
