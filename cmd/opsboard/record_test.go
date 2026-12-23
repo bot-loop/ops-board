@@ -167,6 +167,35 @@ func TestSpanStatus(t *testing.T) {
 	}
 }
 
+// 시간 상한에 닿았지만 결과를 낸 실행은 종료 코드와 무관하게 timeout이다. 판정 불가 실행은 근거를 읽을 후보가 없어
+// 명령으로는 상한에 닿는 시점을 고정할 수 없으므로 job의 결과를 직접 준다.
+func TestRecordedUndecidableTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spans.jsonl")
+	var stdout, stderr strings.Builder
+	r := recordFlags{botVersion: "test", trigger: "schedule", dataScope: "internal"}.run("candidates")
+	r.TaskKey, r.RuleID, r.RuleVersion = "slow-candidates:2026-12-21", "slow", "1"
+	code := recorded(t.Context(), env{Stdout: &stdout, Stderr: &stderr, Now: func() time.Time { return now }}, r, path, "",
+		func(context.Context) (outcome, error) {
+			return outcome{code: exitUndecidable, body: []byte("{}\n"), timedOut: true}, nil
+		})
+	if code != exitUndecidable || stdout.String() != "{}\n" {
+		t.Fatalf("code = %d, stdout = %q, stderr = %s", code, stdout.String(), stderr.String())
+	}
+	wantAttrs(t, oneSpan(t, path), map[string]any{"bot.execution_status": "timeout"})
+}
+
+// 실행이 실패하면 앞 실행이 낸 --out 파일을 건드리지 않는다.
+func TestFailedRunKeepsOutFile(t *testing.T) {
+	out := file(t, "result.json", "previous\n")
+	got := runAt(t, now, args(filepath.Join(t.TempDir(), "missing.db"), "latest", "--out", out)...)
+	if got.code != exitFail {
+		t.Fatalf("%+v", got)
+	}
+	if b := readFile(t, out); string(b) != "previous\n" {
+		t.Errorf("결과 파일 = %q", b)
+	}
+}
+
 // 마지막 판정보다 이른 날짜는 판정 중에 거부되므로 2여도 기록이 남는다.
 func TestCandidatesRecordsStaleDate(t *testing.T) {
 	db := database(t, load{"a", "/x", workdays, 400})

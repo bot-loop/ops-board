@@ -47,7 +47,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "demo:", err)
 		return 2
 	}
-	if err := serve(ctx, s, addr, otlp, stderr); err != nil {
+	if err := serve(ctx, s, addr, otlp, stderr, newHandler); err != nil {
 		_, _ = fmt.Fprintln(stderr, "demo:", err)
 		return 1
 	}
@@ -85,7 +85,9 @@ func parseArgs(args []string, stderr io.Writer) (s scenario.Scenario, addr, otlp
 	return s, addr, u.Host, err
 }
 
-func serve(ctx context.Context, s scenario.Scenario, addr, otlpHost string, stderr io.Writer) error {
+// build는 엔드포인트 핸들러를 만든다. 테스트는 취소를 늦게 따르는 핸들러로 종료 순서를 본다.
+func serve(ctx context.Context, s scenario.Scenario, addr, otlpHost string, stderr io.Writer,
+	build func(scenario.Scenario, trace.Tracer) http.Handler) error {
 	var mu sync.Mutex
 	logf := func(format string, a ...any) {
 		mu.Lock()
@@ -120,7 +122,7 @@ func serve(ctx context.Context, s scenario.Scenario, addr, otlpHost string, stde
 	)
 
 	// 연결을 끊은 뒤에도 핸들러는 잠시 더 돈다.
-	handler, stopHandler := gated(newHandler(s, provider.Tracer("ops-board/local/demo")))
+	handler, stopHandler := gated(build(s, provider.Tracer("ops-board/local/demo")))
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: handler}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
