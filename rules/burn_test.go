@@ -204,10 +204,10 @@ func TestEvaluateBurn(t *testing.T) {
 
 	// 0.5 목표의 1.5배는 나쁜 비율 0.75로 부동소수점 오차 없이 경계에 선다.
 	// 한쪽 창만 경계에 두어 긴 창과 짧은 창의 비교를 따로 확인한다.
-	for name, c := range map[string]struct{ long, short float64 }{
-		"equal_is_within":       {0.75, 0.75},
-		"equal_long_is_within":  {0.75, 0.9},
-		"equal_short_is_within": {0.9, 0.75},
+	for name, c := range map[string]struct{ long, short, longBurn, shortBurn float64 }{
+		"equal_is_within":       {0.75, 0.75, 1.5, 1.5},
+		"equal_long_is_within":  {0.75, 0.9, 1.5, 1.8},
+		"equal_short_is_within": {0.9, 0.75, 1.8, 1.5},
 	} {
 		t.Run(name, func(t *testing.T) {
 			one := rule
@@ -217,7 +217,8 @@ func TestEvaluateBurn(t *testing.T) {
 			one.SLOs = []SLO{s}
 			f := traffic(s, map[time.Duration]float64{h: c.long, 5 * m: c.short})
 			got, err := EvaluateBurn(t.Context(), f, one, time.Unix(0, 0))
-			if err != nil || got[0].Verdict != BurnOK {
+			if err != nil || got[0].Verdict != BurnOK ||
+				*got[0].Windows[0].LongBurn != c.longBurn || *got[0].Windows[0].ShortBurn != c.shortBurn {
 				t.Fatal(got, err)
 			}
 		})
