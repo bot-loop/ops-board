@@ -197,6 +197,18 @@ func TestProposeBlockSpanHasAction(t *testing.T) {
 	}
 }
 
+// 결과를 쓰지 못한 실행은 낸 제안이 없다. 판정한 대상 수는 남는다.
+func TestProposeBlockWriteFailure(t *testing.T) {
+	b := newBlockDir(t)
+	b.attack(t, "a.jsonl", blockAt, 0, attacker("203.0.113.7", 200))
+	got := runAt(t, blockAt, b.args("--out", filepath.Join(b.dir, "no", "out.json"))...)
+	if got.code != exitRecord || len(b.documents(t)) != 0 {
+		t.Fatalf("%+v %v", got, b.documents(t))
+	}
+	wantAttrs(t, oneSpan(t, b.spans()), map[string]any{"bot.execution_status": "failure",
+		"bot.ops_board.proposed": int64(0), "bot.ops_board.targets": int64(1), "bot.proposed_action": nil})
+}
+
 func TestProposeBlockSkipsAllowlist(t *testing.T) {
 	b := newBlockDir(t)
 	b.attack(t, "a.jsonl", blockAt, 0, attacker("192.0.2.10", 200))

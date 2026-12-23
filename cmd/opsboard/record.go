@@ -77,7 +77,11 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 	if writeErr != nil {
 		_, _ = fmt.Fprintln(e.Stderr, writeErr)
 		r.Status = "failure"
-		// 결과가 나가지 않았고 after도 부르지 않으므로 결과 해시와 제안은 남기지 않는다.
+		// 결과가 나가지 않았고 after도 부르지 않으므로 결과 해시와 제안은 남기지 않고, 낸 제안 수는 0으로 고친다.
+		// 제안이 없는 실행의 proposed(block-report)는 저장소에서 읽은 수라 그대로 둔다.
+		if _, ok := r.Counts["proposed"]; ok && r.Proposed != nil {
+			r.Counts["proposed"] = 0
+		}
 		r.OutputRef, r.Proposed = "", nil
 		span, spanErr = runrecord.Span(r)
 	}
