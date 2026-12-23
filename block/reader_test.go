@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/bot-loop/ops-board/block"
@@ -151,6 +150,15 @@ func TestReaderAcrossFiles(t *testing.T) {
 	checkCounts(t, r, 2, map[block.Drop]int64{block.DropMalformed: 1})
 }
 
+// errOnce는 err를 한 번만 내고 그 뒤로는 io.EOF다. 오류를 넘긴 Read는 EOF까지 가서 nil을 돌려준다.
+type errOnce struct{ err error }
+
+func (e *errOnce) Read([]byte) (int, error) {
+	err := e.err
+	e.err = io.EOF
+	return 0, err
+}
+
 func TestReaderErrors(t *testing.T) {
 	broken := errors.New("broken")
 	for name, data := range map[string]string{
@@ -162,7 +170,7 @@ func TestReaderErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := io.MultiReader(strings.NewReader(data), iotest.ErrReader(broken))
+			src := io.MultiReader(strings.NewReader(data), &errOnce{broken})
 			if err := r.Read(context.Background(), src); !errors.Is(err, broken) {
 				t.Errorf("Read = %v; want %v", err, broken)
 			}

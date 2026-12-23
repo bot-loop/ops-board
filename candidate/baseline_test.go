@@ -64,6 +64,26 @@ func TestReturnedCounts(t *testing.T) {
 	}
 }
 
+// 한 주에 두 번 되돌아온 후보는 하나로 센다.
+func TestReturnedCountsCandidateOnce(t *testing.T) {
+	s := newStore(t)
+	for _, e := range []Evaluation{
+		one("2026-12-21", rules.Satisfied),
+		one("2026-12-22", rules.NotSatisfied),
+		one("2026-12-23", rules.Satisfied),
+		one("2026-12-24", rules.NotSatisfied),
+		one("2026-12-25", rules.Satisfied),
+	} {
+		apply(t, s, e, now)
+	}
+	if r := only(t, s); r.ReturnCount != 2 {
+		t.Fatalf("되돌아온 이력 %d건: %+v", r.ReturnCount, r)
+	}
+	if got, err := s.Returned(t.Context(), "2026-12-21", "2026-12-27"); err != nil || got != 1 {
+		t.Fatalf("%d %v", got, err)
+	}
+}
+
 func fingerprintOf(c byte) string {
 	b := make([]byte, 64)
 	for i := range b {
