@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -149,6 +150,61 @@ func TestBlockReportTwiceSame(t *testing.T) {
 	}
 	if results[0] != results[1] || results[0] != results[2] {
 		t.Fatalf("%s\n%s", results[0], results[1])
+	}
+}
+
+// 알림 저장소가 아닌 파일은 제안 0건의 보고가 되지 않고, 내용이 바뀌지 않는다.
+func TestBlockReportForeignAlertsDB(t *testing.T) {
+	for name, statements := range map[string][]string{
+		"empty_file":       nil,
+		"other_sqlite":     {"CREATE TABLE t (x)"},
+		"other_version_1":  {"CREATE TABLE t (x)", "PRAGMA user_version = 1"},
+		"same_version":     {"CREATE TABLE t (x)", "PRAGMA user_version = 3"},
+		"versioned_no_sql": {"PRAGMA user_version = 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newBlockReportDir(t)
+			d.write(t, "", emptyGateway)
+			path := filepath.Join(t.TempDir(), "other.db")
+			writeFile(t, path, "")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range statements {
+				if _, err := db.ExecContext(t.Context(), s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := d.run(t, "--alerts-db", path)
+			if code != exitFail || stdout != "" {
+				t.Fatalf("code = %d, stdout = %s, stderr = %s", code, stdout, stderr)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("파일이 바뀜: %d바이트 -> %d바이트", len(before), len(after))
+			}
+		})
+	}
+}
+
+// 뒤의 빈 배열이 앞의 잘못된 항목을 가리지 않는다.
+func TestBlockReportDuplicateKey(t *testing.T) {
+	d := newBlockReportDir(t)
+	d.write(t, `{"id":"x"}],"proposals":[`, emptyGateway)
+	code, stdout, stderr := d.run(t)
+	if code != exitFail || stdout != "" || !strings.Contains(stderr, "키 proposals가 중복") {
+		t.Fatalf("code = %d, stdout = %s, stderr = %s", code, stdout, stderr)
 	}
 }
 

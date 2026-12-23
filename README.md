@@ -525,7 +525,9 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
   --rules rules/block-report.yaml --bot-version 0.1.0 --trigger human --data-scope internal [--out out/block-report.json]
 ```
 
-- 낸 제안은 `propose block`이 남긴 `--alerts-db`에서 읽음. 승인, 실행, 게이트웨이 규칙은 `--records` 파일에서 받음. 이 파일을 만드는 쪽(bot-loop/ops-board#16)은 아직 없음
+- 낸 제안은 `propose block`이 남긴 `--alerts-db`에서 읽음. 읽기 전용으로 열며, 없는 파일, 빈 파일, 스키마 버전이 다른 파일은 실패(종료 코드 1)
+- `--records`의 한 객체에 같은 키가 두 번 있으면 실패
+- 승인, 실행, 게이트웨이 규칙은 `--records` 파일에서 받음. 이 파일을 만드는 쪽(bot-loop/ops-board#16)은 아직 없음
 - 시간대와 만료 뒤 봐주는 시간(`expiry_grace`)은 `rules/block-report.yaml`. 사람이 PR로 바꿈
 
 ```json
@@ -689,4 +691,4 @@ go test -race ./...
 - `max_targets`를 넘은 대상은 알림이 없어 제안하지 않음. 요청이 많은 대상이 상한만큼 계속 남으면 그 아래 대상은 제안되지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 - `opsboard report`: 합성 span과 고정 후보·이슈 목록으로 골든 출력, 병합 p50, 보관 기간 뒤의 비교, 다시 실행의 같은 Score id를 `go test -race`로 확인함. 실제 1주 보고는 운영 자료와 이슈 목록 파일이 없어 하지 못함. `ops-board.issues.v1`을 만드는 쪽은 아직 없음
-- `block-report`: 고정 기록 파일과 합성 제안으로 골든 출력, 서울 시간대의 주 경계, 만료 경계, 승인·실행 분류, 낡거나 빠진 기록의 거부를 `go test -race`로 확인함. 실제 적용 기록으로 만든 보고는 #16과 bot-loop/bot-guard#20이 없어 하지 못함. 게이트웨이 규칙 목록의 실제 형식도 확인하지 못함
+- `block-report`: 고정 기록 파일과 합성 제안으로 골든 출력, 서울 시간대의 주 경계, 만료 경계, 승인·실행 분류, 낡거나 빠진 기록의 거부, 중복 키와 알림 저장소가 아닌 파일의 거부를 `go test -race`로 확인함. 실제 적용 기록으로 만든 보고는 #16과 bot-loop/bot-guard#20이 없어 하지 못함. 게이트웨이 규칙 목록의 실제 형식도 확인하지 못함
