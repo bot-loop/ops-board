@@ -320,6 +320,69 @@ func TestRunExitCodes(t *testing.T) {
 	}
 }
 
+// 끊긴 뒤에도 도는 핸들러가 있으면 serve는 내보내기 전에 기다려야 한다. 핸들러가 span을 끝내는 때를 테스트가 정한다.
+func TestServeWaitsForHandlerBeforeFlush(t *testing.T) {
+	var mu sync.Mutex
+	var received strings.Builder
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		received.Write(body)
+	}))
+	defer collector.Close()
+
+	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	build := func(_ scenario.Scenario, tracer trace.Tracer) http.Handler {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			_, span := tracer.Start(r.Context(), "GET /held")
+			defer span.End()
+			close(entered)
+			<-r.Context().Done()
+			close(canceled)
+			<-release
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, w := io.Pipe()
+	served := make(chan error, 1)
+	go func() {
+		served <- serve(ctx, scenario.Scenario{Service: "s"}, "127.0.0.1:0", strings.TrimPrefix(collector.URL, "http://"), w, build)
+		_ = w.Close()
+	}()
+	br := bufio.NewReader(r)
+	line, err := br.ReadString('\n')
+	_, addr, ok := strings.Cut(strings.TrimSpace(line), "listening on ")
+	if err != nil || !ok {
+		t.Fatalf("첫 줄 = %q, %v", line, err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, br) }()
+	go func() {
+		if res, err := http.Get("http://" + addr + "/held"); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	<-entered
+	cancel()
+	// drainTimeout이 지나 연결을 끊은 뒤다.
+	<-canceled
+	select {
+	case err := <-served:
+		t.Fatalf("핸들러가 끝나기 전에 serve가 끝남: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(received.String(), "GET /held") {
+		t.Error("Collector가 끊긴 요청의 span을 받지 못함")
+	}
+}
+
 // 끊긴 요청의 핸들러가 span을 끝내기 전에 내보내면 그 span이 빠진다.
 func TestDemoStopWaitsForHandlers(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})

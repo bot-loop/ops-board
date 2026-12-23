@@ -66,6 +66,8 @@ func TestCheckRouteRejectsRawPaths(t *testing.T) {
 		"/u/<int():id>", "/u/<any():x>", "/u/<any(a,):x>", "/u/<any(a/98765432):x>",
 		"/u/<any((98765432)):x>", "/u/<int(min=1):abc12345>", "/u/<int(min=1)>",
 		"/u/<int(min=1):id/98765432>", "/u/{string(length=2):lang}", "/u/[any(a,b):x]",
+		// README 「확인한 것과 못 한 것」의 공백, 따옴표 항목, 네 자리 이상 숫자
+		"/u/<any(a, b):x>", `/u/<any("a,b"):x>`, "/u/<any('a'):x>", "/u/<int(max=9999):id>", "/u/<int(min=1000):id>",
 	} {
 		err := CheckRoute(route)
 		if !errors.Is(err, ErrRawRoute) {

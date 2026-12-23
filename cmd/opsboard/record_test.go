@@ -167,6 +167,46 @@ func TestSpanStatus(t *testing.T) {
 	}
 }
 
+// lateCtx는 Done은 그대로 두고 Err만 상한 초과로 답한다. 판정이 끝난 뒤에 상한에 닿은 실행을 시점에 기대지 않고 만든다.
+type lateCtx struct{ context.Context }
+
+func (lateCtx) Err() error { return context.DeadlineExceeded }
+
+// 시간 상한에 닿았지만 결과를 낸 실행은 종료 코드와 무관하게 timeout이다. 판정 불가 실행은 근거를 읽을 후보가 없어
+// 명령으로는 상한에 닿는 시점을 고정할 수 없으므로 judgeCandidates에 lateCtx를 직접 준다.
+func TestRecordedUndecidableTimeout(t *testing.T) {
+	db := database(t, load{"a", "/x", workdays[:9], 400})
+	o := candidatesOptions{db: db, rules: ruleFile, date: "2026-12-21", stateDB: stateDB(db)}
+	path := filepath.Join(t.TempDir(), "spans.jsonl")
+	var stdout, stderr strings.Builder
+	e := env{Stdout: &stdout, Stderr: &stderr, Now: func() time.Time { return now }}
+	p, err := prepareCandidates(o, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := recordFlags{botVersion: "test", trigger: "schedule", dataScope: "internal"}.run("candidates")
+	r.TaskKey, r.RuleID, r.RuleVersion = "slow-candidates:"+p.date, p.rule.ID, p.rule.Version
+	code := recorded(t.Context(), e, r, path, "", func(ctx context.Context) (outcome, error) {
+		return judgeCandidates(lateCtx{ctx}, o, p, e)
+	})
+	if code != exitUndecidable || decode(t, stdout.String()).Collected {
+		t.Fatalf("code = %d, stdout = %q, stderr = %s", code, stdout.String(), stderr.String())
+	}
+	wantAttrs(t, oneSpan(t, path), map[string]any{"bot.execution_status": "timeout"})
+}
+
+// 실행이 실패하면 앞 실행이 낸 --out 파일을 건드리지 않는다.
+func TestFailedRunKeepsOutFile(t *testing.T) {
+	out := file(t, "result.json", "previous\n")
+	got := runAt(t, now, args(filepath.Join(t.TempDir(), "missing.db"), "latest", "--out", out)...)
+	if got.code != exitFail {
+		t.Fatalf("%+v", got)
+	}
+	if b := readFile(t, out); string(b) != "previous\n" {
+		t.Errorf("결과 파일 = %q", b)
+	}
+}
+
 // 마지막 판정보다 이른 날짜는 판정 중에 거부되므로 2여도 기록이 남는다.
 func TestCandidatesRecordsStaleDate(t *testing.T) {
 	db := database(t, load{"a", "/x", workdays, 400})
