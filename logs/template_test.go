@@ -25,8 +25,10 @@ func TestTemplate(t *testing.T) {
 	t.Run("plural_possessive", same("users' token 'hunter' rejected", "users' token 'swordfish' rejected",
 		"users' token '*' rejected"))
 	t.Run("name_possessive", same("James' file 'salary' missing", "James' file 'bonus' missing", "James' file '*' missing"))
-	t.Run("possessive_before_comma", same("users', admins' keys 'alpha' lost", "users', admins' keys 'beta' lost",
-		"users', admins' keys '*' lost"))
+	t.Run("possessive_before_comma", same("the users', then 'alpha' lost", "the users', then 'beta' lost",
+		"the users', then '*' lost"))
+	// users'가 연 값을 admins'가 닫은 것과 모양이 같다.
+	t.Run("two_possessives", same("users', admins' keys 'alpha' lost", "users', admins' keys 'beta' lost", "users'*"))
 	t.Run("quoted_word_ending_in_s", same("table 'users' locked by 'kim'", "table 'jobs' locked by 'lee'",
 		"table '*' locked by '*'"))
 	t.Run("prefixed_quote", same("key b'hunter' and u'kim' bad", "key b'swordfish' and u'lee' bad", "key b'*' and u'*' bad"))
@@ -45,6 +47,65 @@ func TestTemplate(t *testing.T) {
 	t.Run("merged_stars", same("size 12kim@a.io34", "size 5", "size *"))
 	if got := Template(strings.Repeat("가", 100)); len(got) > 200 || !utf8.ValidString(got) {
 		t.Errorf("자르기: %d바이트", len(got))
+	}
+}
+
+// 아포스트로피와 앞모양이 같은 여는 따옴표는 뒤에 짝이 될 따옴표가 있으면 값으로 보고 지운다.
+func TestTemplateMasksApostropheLikeQuote(t *testing.T) {
+	for name, c := range map[string]struct{ body, want string }{
+		"space_after_quote":      {"a is' hunter'", "a is'*"},
+		"single_letter":          {"q'hunter'", "q'*"},
+		"contraction":            {"is't hunter'", "is'*"},
+		"punctuation_after":      {"is', hunter' bad", "is'*"},
+		"value_ends_in_digit":    {"is' hunter2' bad", "is'*"},
+		"value_ends_in_mark":     {"is' hunter:' bad", "is'*"},
+		"value_ends_in_space":    {"is' hunter ' bad", "is'*"},
+		"brace_after_value":      {"{is' hunter'}", "{is'*"},
+		"korean_after_value":     {"is' 홍길동'을 못 찾음", "is'*"},
+		"word_after_value":       {"is' hunter'and more", "is'*"},
+		"apostrophe_in_value":    {"is' it's hunter' bad", "is'*"},
+		"pair_in_value":          {"is' my 'x' hunter' bad", "is'*"},
+		"double_quotes_between":  {`is' my "x" hunter' bad`, "is'*"},
+		"unclosed_double_quote":  {`is' hunter "x' bad`, "is'*"},
+		"after_masked_pair":      {"file 'kim' is' hunter' bad", "file '*' is'*"},
+		"after_real_apostrophe":  {"can't log in, is' hunter' bad", "can'*"},
+		"contraction_possessive": {"can't load users' table", "can'*"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Template(c.body); got != c.want {
+				t.Errorf("Template(%q) = %q, 기대 %q", c.body, got, c.want)
+			}
+		})
+	}
+}
+
+// 뒤의 따옴표가 저희끼리 짝이 맞으면 아포스트로피로 보고 문장을 남긴다.
+func TestTemplateKeepsApostropheBeforePairs(t *testing.T) {
+	for name, c := range map[string]struct{ body, want string }{
+		"possessive_at_end":      {"no rows for users'", "no rows for users'"},
+		"two_pairs":              {"can't move 'a b' to 'c'", "can't move '*' to '*'"},
+		"name":                   {"O'Brien's file 'salary' isn't here", "O'Brien's file '*' isn't here"},
+		"prefixed":               {"can't find b'kim' or u'lee'", "can't find b'*' or u'*'"},
+		"apostrophe_in_quotes":   {"can't open 'it's here' now", "can't open '*' now"},
+		"possessive_in_double":   {`can't open "the users' list" now`, `can't open "*" now`},
+		"possessive_in_backtick": {"can't open `the users' list` now", "can't open `*` now"},
+		"escaped_in_quotes":      {`can't open 'a\' b' now`, `can't open '*' now`},
+		"empty":                  {"users' token '' missing", "users' token '*' missing"},
+		"unclosed":               {"can't open 'kim", "can't open '*"},
+		"unclosed_double":        {`can't open "kim`, `can't open "*`},
+		"after_equal":            {"can't use k='v'", "can't use k='*'"},
+		"after_colon":            {"can't use k:'v'", "can't use k:'*'"},
+		"after_comma":            {"can't use 'a','b'", "can't use '*','*'"},
+		"after_parenthesis":      {"can't use f('v')", "can't use f('*')"},
+		"after_bracket":          {"can't use ['v']", "can't use ['*']"},
+		"after_brace":            {"can't use {'v'}", "can't use {'*'}"},
+		"after_tab":              {"can't use\t'v'", "can't use?'*'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Template(c.body); got != c.want {
+				t.Errorf("Template(%q) = %q, 기대 %q", c.body, got, c.want)
+			}
+		})
 	}
 }
 
