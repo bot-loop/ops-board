@@ -103,6 +103,18 @@ func TestBlockReportCommand(t *testing.T) {
 		"bot.ops_board.approved": int64(1), "bot.ops_board.overdue": int64(1), "bot.ops_board.missing": int64(0)})
 }
 
+// block-report의 proposed는 저장소에서 읽은 그 주의 제안 수라 결과를 쓰지 못해도 그대로다.
+func TestBlockReportWriteFailureKeepsProposed(t *testing.T) {
+	d := newBlockReportDir(t, blockReportWeekStart.Add(time.Hour))
+	d.write(t, "", emptyGateway)
+	code, _, stderr := d.run(t, "--out", filepath.Join(d.dir, "no", "out.json"))
+	if code != exitRecord {
+		t.Fatalf("code = %d, stderr = %s", code, stderr)
+	}
+	wantAttrs(t, oneSpan(t, d.spans()), map[string]any{"bot.execution_status": "failure",
+		"bot.ops_board.proposed": int64(1)})
+}
+
 func TestBlockReportMissingProposal(t *testing.T) {
 	d := newBlockReportDir(t, blockReportWeekStart.Add(time.Hour))
 	d.write(t, "", emptyGateway)

@@ -164,6 +164,8 @@ func TestProposeMuteWriteFailure(t *testing.T) {
 	if len(a.documents(t)) != 0 {
 		t.Error("문서를 냄")
 	}
+	wantAttrs(t, oneSpan(t, a.spans()), map[string]any{"bot.execution_status": "failure",
+		"bot.ops_board.proposed": int64(0), "bot.ops_board.eligible": int64(1), "bot.proposed_action": nil})
 	if out := decodePropose(t, runAt(t, now, a.proposeArgs()...)); out.Proposal == nil {
 		t.Errorf("%+v", out)
 	}
@@ -353,6 +355,17 @@ func TestProposeIssueSubmitsAndRecords(t *testing.T) {
 	wantAttrs(t, s, map[string]any{"bot.execution_status": "success", "bot.task_key": "propose-issue:" + f.slow,
 		"bot.rule_id": "issue-targets", "bot.on_behalf_of": "person:picker", "bot.ops_board.proposed": int64(1),
 		"bot.proposed_action": `{"action":"create_issue","target":"bot-loop/ops-board","reason":"issue-targets@` + version + ` ` + f.slow + `"}`})
+}
+
+// 결과를 쓰지 못한 실행은 낸 제안이 없다.
+func TestProposeIssueWriteFailure(t *testing.T) {
+	f := newIssueFixture(t)
+	got := runAt(t, now, f.args(f.slow, "--out", filepath.Join(f.dir, "no", "out.json"))...)
+	if got.code != exitRecord || len(f.files(t)) != 0 {
+		t.Fatalf("%+v %v", got, f.files(t))
+	}
+	wantAttrs(t, oneSpan(t, f.spans()), map[string]any{"bot.execution_status": "failure",
+		"bot.ops_board.proposed": int64(0), "bot.proposed_action": nil})
 }
 
 func TestProposeIssueEvidenceFromCandidates(t *testing.T) {
