@@ -300,6 +300,8 @@ go run ./cmd/opsboard report --week 2026-W51 --db out/sketch.db --state-db out/c
 - `delta_ms`(Score `p50_delta_ms`)는 「닫힌 뒤 14일의 업무 시간대 p50 - 이슈가 생기기 전 14일의 업무 시간대 p50」. 음수가 개선
 - p50은 두 구간의 시간대별 스케치를 각각 병합한 값. 앞뒤 비교라 트래픽 변화와 다른 배포의 영향은 가르지 못함
 - 앞 구간 값은 이슈를 처음 본 보고에서 `--state-db`에 저장함. 보관 기간이 35일이라 이슈가 생긴 뒤 3주 안에 보고를 한 번 돌려야 함
+- 요청이 0건인 앞 구간 값은 저장하지 않고 다음 실행에서 다시 계산함. 1건 이상이면 처음 값이 남으므로 다른 sketch 저장소를 주지 않게 확인함
+- `rules/report.yaml`과 `rules/slow.yaml`의 `timezone`은 UTC와의 차이가 정시 단위여야 함. `Asia/Kolkata` 같은 곳은 종료 코드 2
 - 값을 내지 않는 이슈는 `pending`에 이유와 함께 나옴: `too_early`, `few_requests`, `no_baseline`, `after_expired`, `not_applicable`
 - 분모가 0인 비율은 `null`
 - 전환율을 기다리는 주 수, 구간 일수, 요청 하한은 `rules/report.yaml`. 사람이 PR로 바꿈

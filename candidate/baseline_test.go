@@ -31,6 +31,23 @@ func TestSaveBaselinesKeepsFirst(t *testing.T) {
 	}
 }
 
+func TestSaveBaselinesReplacesZeroRequests(t *testing.T) {
+	s := newStore(t)
+	zero := Baseline{Fingerprint: "a", Ref: "r#1", CreatedAt: time.Unix(10, 0).UTC(), Days: 14}
+	if err := s.SaveBaselines(t.Context(), []Baseline{zero}); err != nil {
+		t.Fatal(err)
+	}
+	p50 := 420.5
+	full := Baseline{Fingerprint: "a", Ref: "r#1", CreatedAt: time.Unix(10, 0).UTC(), P50MS: &p50, Requests: 300, Days: 7}
+	if err := s.SaveBaselines(t.Context(), []Baseline{full}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Baselines(t.Context())
+	if err != nil || !reflect.DeepEqual(got, []Baseline{full}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 func TestReturnedCounts(t *testing.T) {
 	s := newStore(t)
 	apply(t, s, one(d1, rules.Satisfied), now)

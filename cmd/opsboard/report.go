@@ -91,6 +91,9 @@ func prepareReport(o reportOptions, now time.Time) (p reportPlan, err error) {
 	if p.slow, err = loadRule(o.slowRules); err != nil {
 		return p, err
 	}
+	if err = p.slow.CheckWholeHourZone(); err != nil {
+		return p, err
+	}
 	p.now = now
 	p.from, p.to, err = p.rule.Week(o.week, export.LastClosed(now, export.DefaultGrace))
 	return p, err
