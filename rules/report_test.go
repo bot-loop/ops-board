@@ -64,6 +64,23 @@ func TestLoadWeeklyDefaultsAndBounds(t *testing.T) {
 	}
 }
 
+// 집계 창이 UTC 정시 단위라 오프셋에 분이 있는 시간대는 받지 않는다. 일 년 중 일부만 그런 곳도 같다.
+func TestLoadWeeklyRejectsPartialHourZone(t *testing.T) {
+	load := func(zone string) (Weekly, error) {
+		return LoadWeekly(strings.NewReader(strings.Replace(reportText, "Asia/Seoul", zone, 1)))
+	}
+	for _, zone := range []string{"Asia/Kolkata", "Asia/Kathmandu", "Australia/Lord_Howe"} {
+		if _, err := load(zone); !errors.Is(err, ErrBadRule) {
+			t.Errorf("%s: %v", zone, err)
+		}
+	}
+	for _, zone := range []string{"UTC", "America/New_York"} {
+		if _, err := load(zone); err != nil {
+			t.Errorf("%s: %v", zone, err)
+		}
+	}
+}
+
 func TestWeeklyWeek(t *testing.T) {
 	w, err := LoadWeekly(strings.NewReader(reportText))
 	if err != nil {

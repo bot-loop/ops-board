@@ -210,6 +210,81 @@ func TestP50DeltaAfterRetention(t *testing.T) {
 	}
 }
 
+// 빈 저장소로 한 번 돌린 뒤 정상 저장소로 다시 돌리면, 요청 0건 기준값이 남지 않아 개선량이 나온다.
+func TestReportRecoversAfterEmptyDB(t *testing.T) {
+	d, fp := reportFixture(t)
+	d.traffic(t, time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), 400, 200, now)
+	d.issues(t, now, fp, time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC))
+	empty, err := sketch.Open(t.Context(), d.path("empty.db"), sketch.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := empty.Close(); err != nil {
+		t.Fatal(err)
+	}
+	args := d.args("2026-W51")
+	for i, a := range args {
+		if a == "--db" {
+			args[i+1] = d.path("empty.db")
+		}
+	}
+	baselines := func() []candidate.Baseline {
+		t.Helper()
+		state, err := candidate.Open(t.Context(), d.path("state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = state.Close() }()
+		got, err := state.Baselines(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	out, _ := reportRun(t, now, args)
+	if len(out.Improvements) != 0 || len(out.Pending) != 1 || out.Pending[0].Reason != weekly.FewRequests {
+		t.Fatalf("%+v", out)
+	}
+	if got := baselines(); len(got) != 0 {
+		t.Fatalf("요청 0건 기준값을 저장함: %+v", got)
+	}
+
+	out, _ = reportRun(t, now, d.args("2026-W51"))
+	if len(out.Improvements) != 1 || len(out.Pending) != 0 || out.Improvements[0].DeltaMS > -650 || out.Improvements[0].DeltaMS < -750 {
+		t.Fatalf("%+v", out)
+	}
+	if got := baselines(); len(got) != 1 || got[0].Requests != 400 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// UTC 정시가 아닌 시간대는 두 규칙 파일 모두에서 인자 오류다.
+func TestReportRejectsHalfHourZone(t *testing.T) {
+	d, _ := reportFixture(t)
+	for flag, path := range map[string]string{"--rules": reportRuleFile, "--slow-rules": ruleFile} {
+		t.Run(flag, func(t *testing.T) {
+			text := readText(t, path)
+			if !strings.Contains(text, "Asia/Seoul") {
+				t.Fatal("규칙 파일의 시간대가 바뀜")
+			}
+			kolkata := d.path("kolkata.yaml")
+			if err := os.WriteFile(kolkata, []byte(strings.ReplaceAll(text, "Asia/Seoul", "Asia/Kolkata")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := d.args("2026-W51")
+			for i, a := range args {
+				if a == flag {
+					args[i+1] = kolkata
+				}
+			}
+			if got := runAt(t, now, args...); got.code != exitUsage || got.stdout != "" || !strings.Contains(got.stderr, "Asia/Kolkata") {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
 func TestReportFailures(t *testing.T) {
 	d, fp := reportFixture(t)
 	replaced := func(flag, value string) []string {

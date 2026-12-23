@@ -361,6 +361,43 @@ func TestReportIgnoresLaterCandidates(t *testing.T) {
 	}
 }
 
+// 같은 주를 후보와 이슈가 늘어난 상태로 다시 실행해도 unmatched는 같다.
+func TestReportRerunKeepsUnmatched(t *testing.T) {
+	s := fixtureStore(t)
+	in := input(t)
+	if got := build(t, s, in).Output.Unmatched; got != 1 {
+		t.Fatal(got)
+	}
+	in.Candidates = append(in.Candidates, slowCandidate("f", sketch.Key{Service: "later"}, "2026-12-22"))
+	in.Issues.AsOf = date(12, 29, 0)
+	in.Issues.List = append(in.Issues.List,
+		issue("f", "o/r#6", date(12, 22, 1), time.Time{}),
+		// 보고 주의 끝 정각부터는 그 주의 이슈가 아니다. 후보가 없어도 세지 않는다.
+		issue("y", "o/r#7", in.To, time.Time{}))
+	if got := build(t, s, in).Output.Unmatched; got != 1 {
+		t.Fatal(got)
+	}
+	in.Issues.List = append(in.Issues.List, issue("x", "o/r#8", in.To.Add(-time.Second), time.Time{}))
+	if got := build(t, s, in).Output.Unmatched; got != 2 {
+		t.Fatal(got)
+	}
+}
+
+// 요청 0건 기준값은 저장하지 않고, 이미 저장된 0건 값은 다시 계산한다.
+func TestReportZeroRequestBaseline(t *testing.T) {
+	in := input(t)
+	in.Issues.List = []rules.Issue{issue("a", "o/r#1", date(12, 1, 1), date(12, 3, 1))}
+	got := build(t, testStore(t), in)
+	if reason(got.Output, "a") != FewRequests || len(got.Baselines) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	in.Baselines = []candidate.Baseline{{Fingerprint: fp("a"), Ref: "o/r#1", CreatedAt: date(12, 1, 1), Days: 14}}
+	got = build(t, fixtureStore(t), in)
+	if len(got.Output.Improvements) != 1 || len(got.Baselines) != 1 || got.Baselines[0].Requests != 400 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 type failingReader struct{ err error }
 
 func (f failingReader) MergedRanges(context.Context, []sketch.Range) ([]sketch.Aggregate, error) {

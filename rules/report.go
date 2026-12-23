@@ -75,8 +75,8 @@ func (w Weekly) validate() error {
 	if w.Timezone == "" || w.Timezone == "Local" {
 		return fmt.Errorf("timezone %q", w.Timezone)
 	}
-	if _, err := time.LoadLocation(w.Timezone); err != nil {
-		return fmt.Errorf("timezone: %w", err)
+	if err := checkWholeHourZone(w.Timezone); err != nil {
+		return err
 	}
 	if w.ConversionLagWeeks < 0 || w.ConversionLagWeeks > maxConversionLagWeeks {
 		return fmt.Errorf("conversion_lag_weeks는 0~%d: %d", maxConversionLagWeeks, w.ConversionLagWeeks)
@@ -89,6 +89,29 @@ func (w Weekly) validate() error {
 	}
 	if w.MinRequests < 1 {
 		return fmt.Errorf("min_requests %d", w.MinRequests)
+	}
+	return nil
+}
+
+// CheckWholeHourZone은 주간 보고가 업무 시간대를 읽을 수 있는 시간대인지 본다.
+func (s Slow) CheckWholeHourZone() error {
+	if err := checkWholeHourZone(s.Timezone); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRule, err)
+	}
+	return nil
+}
+
+// checkWholeHourZone은 UTC와의 차이가 정시 단위가 아닌 시간대를 거부한다. 집계 창이 UTC 정시 단위다.
+// 서머타임만 30분인 곳이 있어 한 해의 달마다 본다. 오류 문구는 필드 이름으로 시작한다.
+func checkWholeHourZone(name string) error {
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return fmt.Errorf("timezone: %w", err)
+	}
+	for month := time.January; month <= time.December; month++ {
+		if _, offset := time.Date(2026, month, 1, 12, 0, 0, 0, time.UTC).In(loc).Zone(); offset%3600 != 0 {
+			return fmt.Errorf("timezone %q: UTC와의 차이가 정시 단위가 아님", name)
+		}
 	}
 	return nil
 }

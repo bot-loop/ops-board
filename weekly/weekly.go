@@ -128,6 +128,10 @@ func Build(ctx context.Context, r Reader, in Input) (Result, error) {
 	}
 	b := builder{in: in, r: r, stored: map[[2]string]candidate.Baseline{}}
 	for _, s := range in.Baselines {
+		// 요청 0건 값은 빈 저장소로 돌린 결과일 수 있어 기준값으로 쓰지 않고 다시 계산한다.
+		if s.Requests == 0 {
+			continue
+		}
 		b.stored[[2]string{s.Fingerprint, s.Ref}] = s
 	}
 
@@ -154,7 +158,10 @@ func Build(ctx context.Context, r Reader, in Input) (Result, error) {
 	}
 	for _, i := range in.Issues.List {
 		if _, ok := known[i.DedupeKey]; !ok {
-			out.Unmatched++
+			// 보고 주의 끝부터 만든 이슈는 세지 않아, 뒤에 늘어난 후보와 이슈가 지난 주의 값을 바꾸지 않는다.
+			if i.CreatedAt.Before(in.To) {
+				out.Unmatched++
+			}
 			continue
 		}
 		first, ok := issues[i.DedupeKey]
@@ -261,6 +268,7 @@ func (b *builder) compare(ctx context.Context, c candidate.Record, issue rules.I
 }
 
 // baseline은 저장한 기준값을 돌려주고, 없으면 구간이 닫혔고 보관 기간 안일 때 계산한다.
+// 요청이 0건인 값은 이번 보고에만 쓰고 저장할 목록에 넣지 않는다.
 func (b *builder) baseline(ctx context.Context, c candidate.Record, issue rules.Issue) (candidate.Baseline, bool, error) {
 	if s, ok := b.stored[[2]string{c.Fingerprint, issue.Ref}]; ok {
 		return s, true, nil
@@ -280,8 +288,8 @@ func (b *builder) baseline(ctx context.Context, c candidate.Record, issue rules.
 	out := candidate.Baseline{Fingerprint: c.Fingerprint, Ref: issue.Ref, CreatedAt: issue.CreatedAt, Requests: a.Requests, Days: days}
 	if a.Requests > 0 {
 		out.P50MS = &a.P50
+		b.res.Baselines = append(b.res.Baselines, out)
 	}
-	b.res.Baselines = append(b.res.Baselines, out)
 	return out, true, nil
 }
 
