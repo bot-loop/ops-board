@@ -195,6 +195,12 @@ func TestCandidatesRecordsFailure(t *testing.T) {
 		"cache_cost": {costArgs(missing), exitFail, "cache-cost:2026-12-21T00:00:00Z/2026-12-22T00:00:00Z"},
 		"empty_range": {costArgs(db, "--to", "2026-12-21T00:00:00Z"), exitUsage,
 			"cache-cost:2026-12-21T00:00:00Z/2026-12-21T00:00:00Z"},
+		"reversed_range": {costArgs(db, "--to", "2026-12-20T00:00:00Z"), exitUsage,
+			"cache-cost:2026-12-21T00:00:00Z/2026-12-20T00:00:00Z"},
+		"off_hour": {costArgs(db, "--from", "2026-12-21T00:30:00Z"), exitUsage,
+			"cache-cost:2026-12-21T00:30:00Z/2026-12-22T00:00:00Z"},
+		"long_range": {costArgs(db, "--from", "2026-11-01T00:00:00Z"), exitUsage,
+			"cache-cost:2026-11-01T00:00:00Z/2026-12-22T00:00:00Z"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "spans.jsonl")
@@ -225,6 +231,7 @@ func TestNoSpanBeforeRun(t *testing.T) {
 		"bad_date":       {args(db, "yesterday"), "날짜"},
 		"missing_rule":   {args(db, "latest", "--rules", "nope.yaml"), "규칙 파일"},
 		"cache_trigger":  {costArgs(db, "--trigger", "cron"), "bot.trigger"},
+		"cache_open_to":  {costArgs(db, "--to", "2026-12-22T01:00:00Z"), "닫힌 창"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := runAt(t, now, c.args...)
