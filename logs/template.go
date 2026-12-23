@@ -15,6 +15,8 @@ import (
 const (
 	maxInputBytes    = 4 << 10
 	maxTemplateBytes = 200
+	// wordEnd는 단어 바로 뒤에 와서 그 단어가 끝났음을 보이는 글자다.
+	wordEnd = " \t,.;:!?)"
 )
 
 var (
@@ -45,27 +47,25 @@ func cut(s string, limit int) string {
 	return s[:limit]
 }
 
-// maskQuoted는 따옴표 안을 *로 바꾼다. 닫히지 않은 따옴표와 glued인 따옴표는 뒤를 모두 지운다.
+// maskQuoted는 따옴표 안을 *로 바꾼다. 닫히지 않은 따옴표, glued인 따옴표, 뒤에 짝이 될 따옴표가 남은 아포스트로피는
+// 그 뒤를 모두 지운다.
 func maskQuoted(s string) string {
 	var out strings.Builder
+	checked := false // 한 아포스트로피 뒤에 남는 짝이 없으면 그 뒤의 아포스트로피에도 없다.
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if glued(s, i) {
+		mark := apostrophe(s, i) || trailingApostrophe(s, i)
+		if glued(s, i) || mark && !checked && closesLater(s, i) {
 			// 짝을 잘못 잡으면 뒤의 따옴표 값이 남으므로 닫는 따옴표를 찾지 않는다.
 			out.WriteString("'*")
 			break
 		}
-		if (c != '"' && c != '\'' && c != '`') || apostrophe(s, i) || trailingApostrophe(s, i) {
+		checked = checked || mark
+		if (c != '"' && c != '\'' && c != '`') || mark {
 			out.WriteByte(c)
 			continue
 		}
-		end := i + 1
-		for end < len(s) && (s[end] != c || apostrophe(s, end)) {
-			if s[end] == '\\' {
-				end++
-			}
-			end++
-		}
+		end := closing(s, i)
 		out.WriteByte(c)
 		out.WriteByte('*')
 		if end >= len(s) {
@@ -75,6 +75,48 @@ func maskQuoted(s string) string {
 		i = end
 	}
 	return out.String()
+}
+
+// closing은 i에서 연 따옴표를 닫는 자리다. 닫히지 않으면 len(s) 이상이다.
+func closing(s string, i int) int {
+	end := i + 1
+	for end < len(s) && (s[end] != s[i] || apostrophe(s, end)) {
+		if s[end] == '\\' {
+			end++
+		}
+		end++
+	}
+	return end
+}
+
+// closesLater는 i의 아포스트로피가 사실은 값을 여는 따옴표일 때 짝이 될 작은따옴표가 뒤에 있는지 본다.
+// is' 값', q'값', is't 값'은 users', O'Brien, can't와 앞모양이 같아 뒤를 봐야 갈린다.
+// 뒤에서 따로 열고 닫힌 따옴표와 단어 사이의 아포스트로피는 짝으로 세지 않는다.
+func closesLater(s string, i int) bool {
+	for j := i + 1; j < len(s); j++ {
+		switch {
+		case s[j] == '"' || s[j] == '`' || opens(s, j):
+			end := closing(s, j)
+			if end >= len(s) {
+				return strings.Contains(s[j+1:], "'")
+			}
+			j = end
+		case s[j] == '\'' && (!apostrophe(s, j) || glued(s, j)):
+			return true
+		}
+	}
+	return false
+}
+
+// opens는 token 'x', token='x', b'x'처럼 여는 것이 분명한 작은따옴표인지 본다. i는 1 이상이다.
+func opens(s string, i int) bool {
+	if s[i] != '\'' || i+1 >= len(s) {
+		return false
+	}
+	if letter(s[i-1]) {
+		return letter(s[i+1]) && !apostrophe(s, i)
+	}
+	return strings.IndexByte(" \t=:,([{", s[i-1]) >= 0 && strings.IndexByte(wordEnd, s[i+1]) < 0
 }
 
 // apostrophe는 can't처럼 영문자 사이에 낀 작은따옴표인지 본다. b'값'처럼 한 글자 접두어에 붙은 것은 여는 따옴표다.
@@ -88,7 +130,7 @@ func apostrophe(s string, i int) bool {
 
 // trailingApostrophe는 users'처럼 단어 끝에 붙은 작은따옴표인지 본다. 닫는 따옴표와 모양이 같아 여는 자리에서만 쓴다.
 func trailingApostrophe(s string, i int) bool {
-	return s[i] == '\'' && i > 0 && letter(s[i-1]) && (i+1 == len(s) || strings.IndexByte(" \t,.;:!?)", s[i+1]) >= 0)
+	return s[i] == '\'' && i > 0 && letter(s[i-1]) && (i+1 == len(s) || strings.IndexByte(wordEnd, s[i+1]) >= 0)
 }
 
 // glued는 두 글자 이상의 단어에 붙은 작은따옴표 가운데 축약형도 단어 끝 아포스트로피도 아닌 것인지 본다.
