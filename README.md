@@ -116,9 +116,19 @@ docker compose -f local/compose.yaml down -v
 
 ## 수집과 내보내기
 
+입력은 위 「trace 조회」가 만든 `out/otel/spans.jsonl`. `collect`는 `--export-dir`을 만들지 않아 먼저 만듦.
+
+```sh
+mkdir -p out/export
+go run ./cmd/opsboard collect --in out/otel --db out/sketch.db --export-dir out/export \
+  --bot-version 0.1.0 --trigger human --data-scope internal
+```
+
+더 붙일 수 있는 인자와 기본값은 `--window 48h`, `--file-mode 0640`, `--keep 168h`. `--keep`은 `--window` 이상이어야 해서 첫 적재는 둘을 함께 늘림.
+
 ```sh
 go run ./cmd/opsboard collect --in out/otel --db out/sketch.db --export-dir out/export \
-  --bot-version 0.1.0 --trigger human --data-scope internal [--window 48h] [--file-mode 0640] [--keep 168h]
+  --bot-version 0.1.0 --trigger human --data-scope internal --window 336h --keep 336h
 ```
 
 - `--in`의 `*.jsonl`을 모두 `sketch`에 넣고, 마지막으로 닫힌 창부터 `--window`만큼을 `endpoint-window.v1.<to>.jsonl`로 냄. 이미 넣은 문서는 건너뜀
@@ -127,18 +137,23 @@ go run ./cmd/opsboard collect --in out/otel --db out/sketch.db --export-dir out/
 - 내보낸 뒤 보관 기간(35일)이 지난 집계와 `--keep`이 지난 내보내기 파일을 지움
 - 요약 JSON(`ops-board.collect.v1`)의 `files`는 읽은 순서. 회전 때문에 다시 나열하면 같은 파일이 한 번 더 들어감
 - `files[].empty_documents`는 span이 하나도 없는 새 문서 수. `{}`와 `{"resourceSpans": null}`도 여기에 셈
-- 읽는 쪽(bot-loop/ontology#19)은 이름순으로 마지막 `endpoint-window.v1.*.jsonl`을 읽음. 첫 적재는 `--window 336h`
+- 읽는 쪽(bot-loop/ontology#19)은 이름순으로 마지막 `endpoint-window.v1.*.jsonl`을 읽음
 - 계약은 `docs/design/v0.1.md`의 #24 절
 
 ### 읽는 쪽 계정
 
-`collect`는 `--export-dir`을 만들지 않음. setgid 디렉터리를 만들고 읽는 쪽 계정을 그 그룹에 넣음.
+`sketch.db`와 `spans.jsonl`을 두는 `/var/lib/ops-board`는 수집 계정 소유로, `export/`는 읽는 그룹의 setgid 디렉터리로 만들고 읽는 쪽 계정을 그 그룹에 넣음.
 
 ```sh
 sudo groupadd ops-board-read
+sudo install -d -o <수집 계정> -g ops-board-read -m 0710 /var/lib/ops-board
 sudo install -d -o <수집 계정> -g ops-board-read -m 2750 /var/lib/ops-board/export
 sudo usermod -aG ops-board-read <읽는 계정>
 ```
+
+- `/var/lib/ops-board`의 `0710`은 그룹 계정에 지나가기만 허용함. 목록은 볼 수 없음. `sketch.db`, `alerts.db`는 `0600`이라 수집 계정만 읽고 `spans.jsonl`(`0644`)은 그룹 계정이 이름으로 열 수 있음
+- `propose`의 `--out-dir`을 이 아래에 두면 받는 쪽 계정도 `ops-board-read`에 넣어야 지나갈 수 있음
+- cron 예의 `--in`인 `/var/lib/ops-board/otel`에 Collector가 쓰려면 Collector 계정도 이 그룹에 넣고 `otel/`을 그 계정 소유로 만듦
 
 `propose`의 `--out-dir`과 `--out`을 두는 디렉터리도 같은 방식으로 만들고 받는 쪽 계정을 그 그룹에 넣음.
 
@@ -177,7 +192,11 @@ go run ./cmd/opsboard collect-check --db out/sketch.db --rules rules/collect.yam
 - 공휴일처럼 기대 시간대에 요청이 없는 날은 `no_spans`로 나옴
 - 계약은 `docs/design/v0.2.md`의 #12 절
 
-cron 예. `collect`(매시 6분) 뒤에 실행.
+cron 예. `collect`(매시 6분) 뒤에 실행. 규칙 파일은 저장소 루트에서 먼저 설치함.
+
+```sh
+sudo install -D -m 0644 rules/collect.yaml /etc/ops-board/collect.yaml
+```
 
 ```cron
 16 * * * * /usr/local/bin/opsboard collect-check --db /var/lib/ops-board/sketch.db --rules /etc/ops-board/collect.yaml --alerts-db /var/lib/ops-board/alerts.db --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal
@@ -207,7 +226,11 @@ go run ./cmd/opsboard burn --prometheus http://127.0.0.1:20090 --rules rules/bur
 - 종료 코드: 0 판정 완료(알림이 있어도 0), 1 조회나 저장소 실패, 2 인자·규칙 파일 오류, 3 `no_data`가 하나라도 있음(결과와 다른 SLO의 알림은 냄), 4 실행 기록·결과·알림 표시 저장 실패
 - 환경 변수 `OPSBOARD_PROMETHEUS_TOKEN`: 있으면 `Authorization: Bearer`로 보냄. 이때 주소는 `https`나 `127.0.0.1`만 받음
 - Prometheus의 자료가 72시간보다 짧으면 있는 만큼으로 계산함. 새로 켠 Prometheus의 ticket 쌍은 짧은 기간의 값
-- 예약 실행은 봇 정의의 `schedule` 트리거(bot-loop/bot-runtime#31)가 맡음. 그전에 손으로 걸 때의 cron 예(매분)
+- 예약 실행은 봇 정의의 `schedule` 트리거(bot-loop/bot-runtime#31)가 맡음. 그전에 손으로 걸 때의 cron 예(매분). 규칙 파일은 저장소 루트에서 먼저 설치함
+
+```sh
+sudo install -D -m 0644 rules/burn.yaml /etc/ops-board/burn.yaml
+```
 
 ```cron
 * * * * * /usr/local/bin/opsboard burn --prometheus http://127.0.0.1:20090 --rules /etc/ops-board/burn.yaml --alerts-db /var/lib/ops-board/alerts.db --spans-out /var/lib/ops-board/spans.jsonl --bot-version 0.1.0 --trigger schedule --data-scope internal >/dev/null
@@ -620,7 +643,8 @@ go test -race ./...
 - `opsboard collect`: 고정 span 파일로 골든 출력과의 일치, 쓰는 중인 줄, 회전, 깨진 입력, 정리 순서, 파일 권한, 실행 기록을 `go test -race`로 확인함
 - 읽는 쪽 계정: arm64 Linux 컨테이너에서 디렉터리 `10001:20000` `2750`에 `collect`를 실행해 파일이 `0640`임을 확인함. 그룹의 다른 사용자는 읽기 성공·쓰기 거부, 그룹 밖 사용자는 읽기 거부
 - ontology 수집기(bot-loop/ontology#19)와의 실제 연결, 쿠버네티스 `fsGroup`, 하루 수 GB가 넘는 입력의 실행 시간은 확인하지 못함. 매번 전부 다시 읽으므로 Collector의 `max_backups`로 입력 크기를 제한해야 함
-- cron 예와 계정 만들기 명령은 실제 호스트에서 실행하지 않음. `opsboard`를 주기 실행하는 구성은 저장소에 없음
+- 디렉터리 준비와 규칙 파일 설치 명령: arm64 Linux 컨테이너(Debian, `sudo` 없이 root)에서 실행한 뒤 수집 계정으로 `collect`, `collect-check` cron 명령을 한 번씩 돌림. 읽는 계정은 `export/`를 읽고 그 밖의 계정은 거부됨
+- cron 예는 실제 호스트의 cron으로 실행하지 않음. `burn`, `propose block` cron 명령은 돌리지 않음. `opsboard`를 주기 실행하는 구성과 `/usr/local/bin/opsboard` 설치 절차는 저장소에 없음
 - 제안 문서와 `--out` 결과의 권한(#43): `go test -race`로 권한 값만 확인함. 다른 사용자 계정으로 읽는 확인은 돌리지 않음
 - `runrecord`, 실행 기록: 합성 span으로 `Validate`, 종료 코드, 실패 기록, 저장 실패, 라우트 미포함을 `go test -race`로 확인함
 - 봇 정의의 bot-runtime 등록은 별도 PR이고, 대사(bot-loop/bot-runtime#30, #39)는 확인하지 못함
