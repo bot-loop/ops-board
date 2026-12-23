@@ -199,6 +199,18 @@ func TestEvaluateNoDataWhenKeyLimitDropped(t *testing.T) {
 	}
 }
 
+// 상한으로 버린 창이 있어도 요청이 있는 키는 no_data가 아니라 받은 값만으로 판정한다.
+func TestEvaluatePartialDayWhenKeyLimitDropped(t *testing.T) {
+	cfg := sketch.DefaultConfig()
+	cfg.MaxKeysPerWindow, cfg.MaxKeysPerService = 1, 1
+	// 8시 창에서는 orders가 버려지고 9시 창의 5건만 남는다
+	e := endpoint(t, evaluateAt(t, testStore(t, cfg,
+		load{other, 8, 10, 5, 10}, load{orders, 8, 10, 5, 10}, load{orders, 8, 11, 5, 400})), orders)
+	if d := e.Days[0]; d.State != DaySlow || d.Requests != 5 {
+		t.Fatalf("day = %+v", d)
+	}
+}
+
 func TestEvaluateZeroRequests(t *testing.T) {
 	e := endpoint(t, evaluate(t,
 		daily(orders, workdays[:6], 10, 5, 400),

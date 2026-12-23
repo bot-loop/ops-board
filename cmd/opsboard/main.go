@@ -14,7 +14,7 @@ import (
 const (
 	exitOK          = 0 // 끝까지 실행함. 후보가 있어도 0
 	exitFail        = 1 // 저장소, 입력 파일, 외부 조회의 실패
-	exitUsage       = 2 // 인자나 규칙 파일 오류. 실행하지 않음
+	exitUsage       = 2 // 인자나 규칙 파일 오류, 받을 수 없는 날짜·대상
 	exitUndecidable = 3 // 수집 자료가 없어 판정 불가. 결과 JSON은 냄
 	exitRecord      = 4 // 실행 기록이나 결과를 저장하지 못함
 	exitProblem     = 5 // 검사를 끝냈고 문제를 찾음. 결과 JSON은 냄
