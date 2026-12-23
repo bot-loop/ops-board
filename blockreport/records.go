@@ -3,6 +3,7 @@
 package blockreport
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +70,7 @@ type Rule struct {
 	ExpiresAt *time.Time // 만료가 없으면 nil
 }
 
-// Load는 차단 기록 파일을 읽는다. 모르는 필드, 빠진 필드, 범위 밖 값, 16MiB를 넘는 파일은 ErrBadRecords다.
+// Load는 차단 기록 파일을 읽는다. 중복 키, 모르는 필드, 빠진 필드, 범위 밖 값, 16MiB를 넘는 파일은 ErrBadRecords다.
 func Load(r io.Reader) (Records, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxRecords+1))
 	if err != nil {
@@ -85,7 +86,7 @@ func Load(r io.Reader) (Records, error) {
 	return out, nil
 }
 
-// object는 keys 밖의 키가 없는 JSON 객체를 읽는다. 대소문자가 다른 키는 모르는 필드다.
+// object는 keys 밖의 키와 중복 키가 없는 JSON 객체를 읽는다. 대소문자가 다른 키는 모르는 필드다.
 // 빠진 키는 값을 읽을 때 nullable이 거부한다.
 func object(data []byte, keys ...string) (map[string]json.RawMessage, error) {
 	var m map[string]json.RawMessage
@@ -97,7 +98,32 @@ func object(data []byte, keys ...string) (map[string]json.RawMessage, error) {
 			return nil, errors.New("모르는 필드가 있음")
 		}
 	}
-	return m, nil
+	return m, uniqueKeys(data)
+}
+
+// uniqueKeys는 객체 하나에 같은 키가 두 번 있으면 오류다. encoding/json은 마지막 값만 남긴다.
+// data는 객체나 null로 읽힌 JSON이어야 한다.
+func uniqueKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	seen := map[json.Token]bool{}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if seen[key] {
+			return fmt.Errorf("키 %s가 중복", key)
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // nullable은 null이면 nil을 돌려준다. 빠진 필드는 null로 읽지 않는다.

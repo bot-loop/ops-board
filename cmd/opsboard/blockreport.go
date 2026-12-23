@@ -98,11 +98,8 @@ func runBlockReport(ctx context.Context, o blockReportOptions, p blockReportPlan
 	if err != nil {
 		return res, err
 	}
-	// alert.Open은 없는 파일을 만들므로, 잘못 준 경로가 제안 0건이 되지 않게 먼저 확인한다.
-	if _, err := os.Stat(o.alertsDB); err != nil {
-		return res, fmt.Errorf("알림 저장소 파일: %w", err)
-	}
-	store, err := alert.Open(ctx, o.alertsDB)
+	// 잘못 준 경로가 제안 0건의 보고가 되지 않게, 파일을 만들거나 스키마를 올리지 않고 연다.
+	store, err := alert.OpenReadOnly(ctx, o.alertsDB)
 	if err != nil {
 		return res, err
 	}
