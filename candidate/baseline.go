@@ -60,13 +60,16 @@ func (s *Store) Baselines(ctx context.Context) ([]Baseline, error) {
 }
 
 // Returned는 판정 날짜가 first~last(2006-01-02)인 이력에서 되돌아온 후보의 수다.
+// 같은 날짜의 재판정이 취소한 되돌아옴은 세지 않는다.
 // 로그 후보의 거절 만료는 되돌아온 것으로 세고, 느린 곳의 거절 만료는 세지 않는다(return_count와 같음).
 func (s *Store) Returned(ctx context.Context, first, last string) (int, error) {
+	args := []any{first, last, causeReturned, causeIssueClosed, causeReturnRestored}
+	args = append(append(args, returnCauses...), causeExpired, string(KindLogError))
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT e.fingerprint)
 		FROM candidate_event e JOIN candidate c ON c.fingerprint = e.fingerprint
-		WHERE e.date >= ? AND e.date <= ? AND (e.cause IN (?, ?) OR (e.cause = ? AND c.kind = ?))`,
-		first, last, causeReturned, causeIssueClosed, causeExpired, string(KindLogError)).Scan(&n); err != nil {
+		WHERE e.date >= ? AND e.date <= ? AND ((e.cause IN (?, ?, ?) AND e.id IN (`+lastReturnEvents+` GROUP BY fingerprint, date))
+		OR (e.cause = ? AND c.kind = ?))`, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("candidate: 되돌아온 수 읽기: %w", err)
 	}
 	return n, nil

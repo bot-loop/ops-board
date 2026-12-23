@@ -603,6 +603,7 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 
 - `resolved` 후보가 다시 규칙을 만족하면 `open`이 되고 `return_count`가 1 늘어남
 - 같은 판정 날짜를 다시 실행해 결과가 뒤집히면 되돌아옴으로 세지 않고 뒤집기 전 상태(`open`, `issued`)로 복구함
+- 되돌아온 날짜를 다시 실행해 `not_satisfied`로 닫히면 그 날짜의 되돌아옴은 취소. `return_count`, `returned_on`, 주간 보고의 되돌아온 수가 앞 값으로 돌아감. 다시 `satisfied`가 되면 되살림. 사람이 닫거나 거절한 후보는 판정이 닫지 않으므로 그대로
 - 사람이 `resolve`한 후보의 `resolved_on`은 실행 날짜가 아니라 그때까지 마지막으로 판정한 날짜. 그 날짜를 다시 실행해도 `resolved`로 남고, 다음 날짜의 판정부터 되돌아옴
 - 자료가 부족해 판정하지 못한 날은 상태를 바꾸지 않음
 - 거절 기한이 지나면 다음 판정에서 `open`으로 돌아옴
