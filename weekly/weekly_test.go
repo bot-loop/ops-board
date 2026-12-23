@@ -212,6 +212,34 @@ func TestP50Delta(t *testing.T) {
 			t.Fatalf("%+v", out)
 		}
 	})
+	// 앞뒤 구간은 각각 400건이다. 한 건을 더한 쪽만 401건이 되어 다른 쪽만 하한에 모자란다.
+	for name, extra := range map[string]load{
+		"few_requests_before_only": {orders, 12, 8, 10, 1, 200},  // 앞 400, 뒤 401
+		"few_requests_after_only":  {orders, 11, 25, 11, 1, 100}, // 앞 401, 뒤 400
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := input(t)
+			in.Rule.MinRequests = 401
+			got := build(t, testStore(t, append(traffic(orders), extra)...), in)
+			if reason(got.Output, "a") != FewRequests || len(got.Output.Improvements) != 0 {
+				t.Fatalf("%+v", got.Output)
+			}
+		})
+	}
+	t.Run("closed_after_week", func(t *testing.T) {
+		in := input(t)
+		for name, closed := range map[string]time.Time{"at_end": in.To, "later": in.To.Add(time.Hour)} {
+			in.Issues.List = []rules.Issue{issue("a", "o/r#1", date(12, 1, 1), closed)}
+			out := build(t, s, in).Output
+			if len(out.Improvements) != 0 || len(out.Pending) != 0 {
+				t.Errorf("%s: %+v", name, out)
+			}
+		}
+		in.Issues.List = []rules.Issue{issue("a", "o/r#1", date(12, 1, 1), in.To.Add(-time.Second))}
+		if out := build(t, s, in).Output; reason(out, "a") != TooEarly {
+			t.Errorf("before_end: %+v", out)
+		}
+	})
 	t.Run("not_applicable", func(t *testing.T) {
 		if got := reason(build(t, s, input(t)).Output, "c"); got != NotApplicable {
 			t.Fatal(got)

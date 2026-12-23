@@ -156,6 +156,7 @@ func TestBlockReportFailures(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup func(t *testing.T, d blockReportDir)
 		args  []string
+		noDB  bool // --alerts-db에 없는 파일을 준다
 		code  int
 		spans bool
 	}{
@@ -168,7 +169,7 @@ func TestBlockReportFailures(t *testing.T) {
 		"stale_gateway": {setup: func(t *testing.T, d blockReportDir) {
 			d.write(t, "", `{"name":"local-envoy","observed_at":"2027-01-03T14:00:00Z","rules":[]}`)
 		}, code: exitFail, spans: true},
-		"no_alerts_db": {args: []string{"--alerts-db", "none.db"}, code: exitFail, spans: true},
+		"no_alerts_db": {noDB: true, code: exitFail, spans: true},
 		"span_failure": {args: []string{"--spans-out", "."}, code: exitRecord},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -177,14 +178,20 @@ func TestBlockReportFailures(t *testing.T) {
 			if c.setup != nil {
 				c.setup(t, d)
 			}
-			code, stdout, stderr := d.run(t, c.args...)
+			// 없는 파일은 임시 폴더에 둔다. 확인이 빠져 파일이 생겨도 작업 트리에 남지 않는다.
+			missing := filepath.Join(t.TempDir(), "none.db")
+			args := c.args
+			if c.noDB {
+				args = []string{"--alerts-db", missing}
+			}
+			code, stdout, stderr := d.run(t, args...)
 			if code != c.code || stdout != "" {
 				t.Fatalf("code = %d, stdout = %s, stderr = %s", code, stdout, stderr)
 			}
 			if _, err := os.Stat(d.spans()); (err == nil) != c.spans {
 				t.Fatalf("spans: %v", err)
 			}
-			if _, err := os.Stat("none.db"); err == nil {
+			if _, err := os.Stat(missing); err == nil {
 				t.Fatal("없는 알림 저장소를 만듦")
 			}
 		})
