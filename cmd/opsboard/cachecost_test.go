@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -9,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/sketch"
 )
 
@@ -166,5 +170,21 @@ func TestCacheCostExitCodes(t *testing.T) {
 				t.Fatalf("%+v", got)
 			}
 		})
+	}
+}
+
+// 시간 제한이나 취소로 끊긴 조회는 unavailable이 아니라 실패다.
+func TestCacheCostCriticalPathStopsOnCancel(t *testing.T) {
+	tempo, err := evidence.NewTempo(server(t, func(http.ResponseWriter, *http.Request) {}), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stderr bytes.Buffer
+	q := evidence.CacheMissQuery{Service: "demo-shop", KeyPrefix: "item:", From: now.Add(-time.Hour), To: now, Limit: 3}
+	got, err := missOnPath(ctx, tempo, q, true, &stderr)
+	if !errors.Is(err, context.Canceled) || got != (outputOnPath{}) || stderr.Len() != 0 {
+		t.Fatalf("%+v %v %s", got, err, &stderr)
 	}
 }

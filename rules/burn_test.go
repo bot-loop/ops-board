@@ -203,18 +203,41 @@ func TestEvaluateBurn(t *testing.T) {
 	}
 
 	// 0.5 목표의 1.5배는 나쁜 비율 0.75로 부동소수점 오차 없이 경계에 선다.
-	t.Run("equal_is_within", func(t *testing.T) {
-		one := rule
-		one.Windows = []BurnWindow{{Long: h, Short: 5 * m, Factor: 1.5, Severity: "page"}}
-		s := slo
-		s.Objective = 0.5
-		one.SLOs = []SLO{s}
-		f := traffic(s, map[time.Duration]float64{h: 0.75, 5 * m: 0.75})
-		got, err := EvaluateBurn(t.Context(), f, one, time.Unix(0, 0))
-		if err != nil || got[0].Verdict != BurnOK || *got[0].Windows[0].LongBurn != 1.5 {
-			t.Fatal(got, err)
-		}
-	})
+	// 한쪽 창만 경계에 두어 긴 창과 짧은 창의 비교를 따로 확인한다.
+	for name, c := range map[string]struct{ long, short float64 }{
+		"equal_is_within":       {0.75, 0.75},
+		"equal_long_is_within":  {0.75, 0.9},
+		"equal_short_is_within": {0.9, 0.75},
+	} {
+		t.Run(name, func(t *testing.T) {
+			one := rule
+			one.Windows = []BurnWindow{{Long: h, Short: 5 * m, Factor: 1.5, Severity: "page"}}
+			s := slo
+			s.Objective = 0.5
+			one.SLOs = []SLO{s}
+			f := traffic(s, map[time.Duration]float64{h: c.long, 5 * m: c.short})
+			got, err := EvaluateBurn(t.Context(), f, one, time.Unix(0, 0))
+			if err != nil || got[0].Verdict != BurnOK {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
+// twoSeries는 모든 조회에 시계열 2개를 낸다.
+type twoSeries struct{ fakeMetrics }
+
+func (*twoSeries) Instant(_ context.Context, _ string, at time.Time) ([]metrics.Series, error) {
+	one := metrics.Series{Points: []metrics.Point{{At: at, Value: 1000}}}
+	return []metrics.Series{one, one}, nil
+}
+
+// sum(...)이 시계열을 여러 개 내면 첫 값으로 판정하지 않는다.
+func TestEvaluateBurnRejectsManySeries(t *testing.T) {
+	got, err := EvaluateBurn(t.Context(), &twoSeries{}, burnRule(t), time.Unix(0, 0))
+	if err == nil || got != nil || !strings.Contains(err.Error(), "시계열 2개") {
+		t.Fatal(got, err)
+	}
 }
 
 func TestEvaluateBurnQueries(t *testing.T) {

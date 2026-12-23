@@ -58,6 +58,7 @@ func TestPruneFilesKeepsOtherNames(t *testing.T) {
 		"endpoint-window.v1.20261221T010000Z.jsonl.bak",
 		"endpoint-window.v1.20261221T013000Z.jsonl",
 		"endpoint-window.v1.20261221T010000.5Z.jsonl",
+		"endpoint-window.v1.20261221T010000.0Z.jsonl",
 		"endpoint-window.v2.20261221T010000Z.jsonl",
 		"20261221T010000Z.jsonl",
 		"endpoint-window.v1.20261221T010000Z",

@@ -246,3 +246,25 @@ func TestPruneCache(t *testing.T) {
 		t.Fatal(count(), err)
 	}
 }
+
+// 캐시 값을 쓰지 못하면 수집 전체가 실패하고 서버 span도 남지 않는다.
+func TestIngestCacheSaveFailureStoresNothing(t *testing.T) {
+	for _, table := range []string{"cache_window", "cache_stats"} {
+		s := open(t, DefaultConfig())
+		if _, err := s.db.ExecContext(t.Context(),
+			"CREATE TRIGGER reject BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT, 'no'); END"); err != nil {
+			t.Fatal(err)
+		}
+		report, err := s.IngestOTLP(t.Context(), strings.NewReader(cacheDoc(item(true, 1))), hour.Add(time.Hour))
+		if err == nil || report != (Report{}) {
+			t.Fatalf("%s: %+v %v", table, report, err)
+		}
+		var documents int
+		if err := s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM ingested_document").Scan(&documents); err != nil {
+			t.Fatal(err)
+		}
+		if documents != 0 {
+			t.Errorf("%s: 문서 %d개가 남음", table, documents)
+		}
+	}
+}

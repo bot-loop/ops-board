@@ -119,22 +119,9 @@ func serve(ctx context.Context, s scenario.Scenario, addr, otlpHost string, stde
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", s.Service))),
 	)
 
-	// 연결을 끊은 뒤에도 핸들러는 잠시 더 돈다. gate로 핸들러가 span을 끝낼 때까지 기다린다.
-	var gate sync.RWMutex
-	stopped := false
-	handler := newHandler(s, provider.Tracer("ops-board/local/demo"))
-	srv := &http.Server{
-		ReadHeaderTimeout: 5 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gate.RLock()
-			defer gate.RUnlock()
-			if stopped {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			handler.ServeHTTP(w, r)
-		}),
-	}
+	// 연결을 끊은 뒤에도 핸들러는 잠시 더 돈다.
+	handler, stopHandler := gated(newHandler(s, provider.Tracer("ops-board/local/demo")))
+	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: handler}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
 	logf("demo: listening on %s", listener.Addr())
@@ -152,9 +139,8 @@ func serve(ctx context.Context, s scenario.Scenario, addr, otlpHost string, stde
 		logf("demo: 처리 중인 요청을 끊음: %v", err)
 		_ = srv.Close()
 	}
-	gate.Lock()
-	stopped = true
-	gate.Unlock()
+	// 핸들러가 span을 끝낸 뒤에 내보낸다.
+	stopHandler()
 
 	flush, cancelFlush := context.WithTimeout(context.Background(), flushTimeout)
 	defer cancelFlush()
@@ -162,6 +148,26 @@ func serve(ctx context.Context, s scenario.Scenario, addr, otlpHost string, stde
 		return errors.Join(serveErr, fmt.Errorf("남은 span 내보내기: %w", err))
 	}
 	return serveErr
+}
+
+// gated는 next를 감싼다. stop은 처리 중인 요청이 끝날 때까지 기다리고, 그 뒤의 요청에는 503을 낸다.
+func gated(next http.Handler) (h http.Handler, stop func()) {
+	var gate sync.RWMutex
+	stopped := false
+	h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gate.RLock()
+		defer gate.RUnlock()
+		if stopped {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	return h, func() {
+		gate.Lock()
+		defer gate.Unlock()
+		stopped = true
+	}
 }
 
 func newHandler(s scenario.Scenario, tracer trace.Tracer) http.Handler {

@@ -175,7 +175,10 @@ func TestLogErrorsLocatesCodeAndRoute(t *testing.T) {
 	route := `"attributes":[{"key":"http.request.method","value":{"stringValue":"GET"}},` +
 		`{"key":"http.route","value":{"stringValue":"/orders/{id}"}}],"body"`
 	raw := strings.ReplaceAll(route, "/orders/{id}", "/orders/12345")
-	for name, c := range map[string]struct{ attrs, route string }{"template": {route, "/orders/{id}"}, "raw": {raw, ""}} {
+	unknown := strings.Replace(route, `"GET"`, `"retry-12345"`, 1)
+	for name, c := range map[string]struct{ attrs, route string }{
+		"template": {route, "/orders/{id}"}, "raw": {raw, ""}, "unknown_method": {unknown, ""},
+	} {
 		t.Run(name, func(t *testing.T) {
 			l := logFixture(t, strings.ReplaceAll(weekLog(t), `"body"`, c.attrs))
 			src := t.TempDir()
