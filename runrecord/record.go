@@ -71,9 +71,18 @@ func Check(r Run) error {
 }
 
 // Own은 이 저장소가 채우는 전용 속성만 돌려준다. 런타임 워커에서 쓴다.
+// 필수 속성은 런타임이 채우므로 자리만 채워 Validate한다. Status는 돌려주지 않지만 필수 수를 정하므로 채워야 한다.
+// 런타임은 처리기가 상태를 남기지 않은 성공을 success로 적는다. undecidable이면 처리기가 bot.execution_status도 남겨야 한다.
+// Latency가 0이면 bot.latency_ms를 빼서 런타임이 잰 시간이 남게 한다.
 func Own(r Run) (record.Span, error) {
-	s, err := own(r)
-	if err != nil {
+	s, ownErr := own(r)
+	if r.Latency == 0 {
+		delete(s, record.LatencyMs)
+	}
+	full := core(Run{BotVersion: "own", Trigger: "schedule", DataScope: "internal"})
+	full[record.TaskKey], full[record.ExecutionStatus] = "own", r.Status
+	maps.Copy(full, s)
+	if err := errors.Join(ownErr, full.Validate(nil)); err != nil {
 		return nil, err
 	}
 	return s, nil

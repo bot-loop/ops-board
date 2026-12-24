@@ -573,6 +573,8 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 - 결과 쓰기에 실패하면 종료 코드 4이고 span은 `failure`. `bot.output_ref`와 `bot.proposed_action`은 넣지 않고, 수와 지문은 이미 반영한 판정이라 남김. 다만 `propose`가 만든 제안은 나가지 않았으므로 `bot.ops_board.proposed`는 0(`block-report`의 `proposed`는 저장소에서 읽은 수라 그대로). 닫힌 파이프(SIGPIPE)도 같음
 - 제안 문서를 준비하지 못하면(`--out-dir` 권한, 디스크 가득 참 등) 종료 코드 4이고 span은 `failure`(시간 상한에 닿았으면 `timeout`). `bot.proposed_action`은 넣지 않고 `bot.ops_board.proposed`는 0. 결과는 이미 나갔으므로 `bot.output_ref`는 남김
 - 표시의 실패와 준비를 마친 제안 문서의 이름 바꾸기 실패는 span을 남긴 뒤라 종료 코드 4여도 span은 `success`나 `undecidable`. 이름 바꾸기에 실패한 실행은 문서 없이 `proposed`가 1로 남음
+- 런타임 워커의 처리기는 `runrecord.Own`의 전용 속성만 넘기고 필수 속성 여섯 개는 bot-runtime이 채움. `Own`도 `Validate`를 거치고, 실행 상태가 없거나 목록 밖이면 오류. `Latency`를 비우면 `bot.latency_ms`를 넣지 않아 런타임이 잰 시간이 남음
+- 런타임은 상태를 받지 못한 성공을 `success`로 적으므로, 판정 불가인 실행은 처리기가 `bot.execution_status`를 `undecidable`로 함께 남겨야 함
 - `state` 명령은 span 대신 상태 파일의 `candidate_event`에, `vote`는 알림 저장소의 `vote_event`에 남음
 - 서비스 이름, 라우트, span 이름, 오류 문구는 span에 넣지 않음
 
@@ -659,7 +661,9 @@ go test -race ./...
 - cron 예는 실제 호스트의 cron으로 실행하지 않음. `burn`, `propose block` cron 명령은 돌리지 않음. `opsboard`를 주기 실행하는 구성과 `/usr/local/bin/opsboard` 설치 절차는 저장소에 없음
 - 제안 문서와 `--out` 결과의 권한(#43): `go test -race`로 권한 값만 확인함. 다른 사용자 계정으로 읽는 확인은 돌리지 않음
 - `runrecord`, 실행 기록: 합성 span으로 `Validate`, 종료 코드, 실패 기록, 저장 실패, 라우트 미포함을 `go test -race`로 확인함
-- 봇 정의의 bot-runtime 등록은 별도 PR이고, 대사(bot-loop/bot-runtime#30, #39)는 확인하지 못함
+- 봇 정의는 bot-loop/bot-runtime#59로 등록됨(`enabled: false`). bot-runtime 61f8533의 `reconcile-expect -bots bots`가 낸 대사 기대 목록에 `ops-board`가 `min_runs` 0으로 있음
+- `runrecord.Own`의 속성을 bot-runtime 61f8533의 `runrecord.Execute`에 넣어 실행 기록 span이 나오는 것을 임시 테스트로 확인함
+- 런타임 처리기 `ops-board`(bot-loop/bot-runtime#39)가 없어 운영 실행의 대사는 확인하지 못함
 - `evidence`: 합성 trace와 가짜 Tempo 서버로 임계 경로, 순차 호출, ID 형식, 토큰·응답 상한·이름 가리기를 `go test -race`로 확인함
 - 로컬 스택의 Tempo 3.1.2에서 데모 `/orders/{id}` trace 하나를 읽어 `GET /stock/{id}` 순차 호출 6회가 임계 경로에 있는 것을 확인함. 만든 과거 자료가 없어 `opsboard candidates --tempo`를 실제 Tempo에 붙여 보지는 못함
 - 표본 수 등 `evidence`의 값은 가정값. 잘린 trace(`PARTIAL`) 응답, 여러 서비스에 걸친 trace의 시계 차이, 대용량 Tempo의 검색 시간은 확인하지 못함
