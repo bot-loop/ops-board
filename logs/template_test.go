@@ -116,7 +116,7 @@ func TestTemplateKeepsApostropheBeforePairs(t *testing.T) {
 }
 
 // 'd와 'm은 앞 단어가 두 글자 이상일 때만 붙은 따옴표와 갈린다. who'm은 'm을 보려고 만든 문장이다.
-// users' 뒤의 문장 부호와 탭은 단어가 끝난 것으로 보고 뒤의 따옴표 값만 지운다.
+// 축약형은 뒤에 문장 부호나 탭이 와도 남긴다. users' 뒤의 문장 부호와 탭은 단어가 끝난 것으로 보고 뒤의 따옴표 값만 지운다.
 func TestTemplateKeepsContractionsAndPossessives(t *testing.T) {
 	same := func(body, want string) {
 		t.Helper()
@@ -126,10 +126,14 @@ func TestTemplateKeepsContractionsAndPossessives(t *testing.T) {
 	}
 	same("they'd retry", "they'd retry")
 	same("who'm I to judge", "who'm I to judge")
+	for _, mark := range []string{",", ".", ";", ":", "!", "?", ")"} {
+		same("they'd"+mark+" retry", "they'd"+mark+" retry")
+	}
 	for _, mark := range []string{".", ";", ":", "!", "?", ")"} {
 		same("the users'"+mark+" then 'alpha' lost", "the users'"+mark+" then '*' lost")
 	}
 	// 탭은 MaskText가 ?로 바꾼다.
+	same("they'd\tretry", "they'd?retry")
 	same("the users'\tthen 'alpha' lost", "the users'?then '*' lost")
 }
 

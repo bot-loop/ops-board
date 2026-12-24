@@ -128,9 +128,12 @@ func TestCardFailures(t *testing.T) {
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Errorf("저장소를 만듦: %v", err)
 	}
-	for _, s := range spans(t, d.spans) {
-		if s["bot.execution_status"] != "failure" {
-			t.Error(s)
-		}
+	all := spans(t, d.spans)
+	if len(all) != 2 {
+		t.Fatalf("span %d개", len(all))
+	}
+	for i, fingerprint := range []string{strings.Repeat("0", 64), d.fingerprint} {
+		wantAttrs(t, all[i], map[string]any{"bot.execution_status": "failure", "bot.task_key": "card:" + fingerprint,
+			"bot.output_ref": nil})
 	}
 }

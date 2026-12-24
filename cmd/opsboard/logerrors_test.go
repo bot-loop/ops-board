@@ -263,6 +263,12 @@ func TestLogErrorsOlderWeekExits2(t *testing.T) {
 	if got.code != exitUsage || got.stdout != "" || !strings.Contains(got.stderr, "이른 날짜") {
 		t.Fatalf("%+v", got)
 	}
+	all := spans(t, l.spans())
+	if len(all) != 2 {
+		t.Fatalf("span %d개", len(all))
+	}
+	wantAttrs(t, all[1], map[string]any{"bot.execution_status": "failure", "bot.task_key": "log-errors:2026-W50",
+		"bot.output_ref": nil})
 }
 
 func TestScanLogsRestartsOnRotation(t *testing.T) {
