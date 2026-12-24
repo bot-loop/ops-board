@@ -547,3 +547,36 @@ func TestProposeIssueSubmitFailure(t *testing.T) {
 	wantAttrs(t, oneSpan(t, f.spans()), map[string]any{"bot.execution_status": "failure", "bot.ops_board.proposed": int64(0),
 		"bot.proposed_action": nil, "bot.output_ref": outputRef(got.stdout)})
 }
+
+// stdout에 결과를 쓰지 못한 실행도 낸 제안이 없다.
+func TestProposeStdoutFailure(t *testing.T) {
+	broken := writerFunc(func([]byte) (int, error) { return 0, errors.New("broken") })
+	mute := newAlertsFile(t)
+	mute.noisy(t, "demo-shop-latency", 4)
+	issue := newIssueFixture(t)
+	block := newBlockDir(t)
+	block.attack(t, "a.jsonl", blockAt, 0, attacker("203.0.113.7", 200))
+	for name, c := range map[string]struct {
+		at               time.Time
+		args             []string
+		proposals, spans string
+	}{
+		"mute":  {now, mute.proposeArgs(), mute.proposals(), mute.spans()},
+		"issue": {now, issue.args(issue.slow), issue.proposals(), issue.spans()},
+		"block": {blockAt, block.args(), block.proposals(), block.spans()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr strings.Builder
+			code := run(t.Context(), c.args, env{Stdout: broken, Stderr: &stderr,
+				Now: func() time.Time { return c.at }, Getenv: func(string) string { return "" }})
+			if code != exitRecord || !strings.Contains(stderr.String(), "결과 쓰기: broken") {
+				t.Fatalf("%d %s", code, stderr.String())
+			}
+			if files, err := filepath.Glob(filepath.Join(c.proposals, "*")); err != nil || len(files) != 0 {
+				t.Errorf("제안 파일: %v %v", files, err)
+			}
+			wantAttrs(t, oneSpan(t, c.spans), map[string]any{"bot.execution_status": "failure",
+				"bot.ops_board.proposed": int64(0), "bot.proposed_action": nil, "bot.output_ref": nil})
+		})
+	}
+}

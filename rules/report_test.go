@@ -81,6 +81,29 @@ func TestLoadWeeklyRejectsPartialHourZone(t *testing.T) {
 	}
 }
 
+// 빈 이름은 time.LoadLocation이 UTC로 읽으므로 따로 거부한다.
+func TestLoadWeeklyRejectsUnknownZone(t *testing.T) {
+	for _, zone := range []string{"Asia/Nowhere", `""`} {
+		_, err := LoadWeekly(strings.NewReader(strings.Replace(reportText, "Asia/Seoul", zone, 1)))
+		if !errors.Is(err, ErrBadRule) || !strings.Contains(err.Error(), "timezone") {
+			t.Errorf("%s: %v", zone, err)
+		}
+	}
+}
+
+func TestSlowCheckWholeHourZone(t *testing.T) {
+	rule := testRule(t)
+	if err := rule.CheckWholeHourZone(); err != nil {
+		t.Error(err)
+	}
+	for _, zone := range []string{"Asia/Kolkata", "Asia/Nowhere"} {
+		rule.Timezone = zone
+		if err := rule.CheckWholeHourZone(); !errors.Is(err, ErrBadRule) {
+			t.Errorf("%s: %v", zone, err)
+		}
+	}
+}
+
 func TestWeeklyWeek(t *testing.T) {
 	w, err := LoadWeekly(strings.NewReader(reportText))
 	if err != nil {
