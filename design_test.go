@@ -318,3 +318,35 @@ func TestDesignDependencies(t *testing.T) {
 		}
 	}
 }
+
+// v0.2와 v0.3의 의존 방향은 일부만 적는다. 화살표마다 대상을 이름으로 적고, 적은 방향은 v0.1의 전체 목록에 있다.
+func TestDesignPartialDependencies(t *testing.T) {
+	all := map[string][]string{}
+	for _, m := range matching(t, "docs/design/v0.1.md", regexp.MustCompile("(?m)^  - `([^`]+)` → (.+)$")) {
+		all[m[1]] = quotedNames(m[2])
+	}
+	arrow := regexp.MustCompile("^`([^`]+)` → (`[^`]+`(?:\\([^)]*\\))?(?:, `[^`]+`(?:\\([^)]*\\))?)*)$")
+	for _, doc := range []string{"docs/design/v0.2.md", "docs/design/v0.3.md"} {
+		line := matching(t, doc, regexp.MustCompile(`(?m)^- 의존 방향: (.+)$`))[0][1]
+		checked := 0
+		for clause := range strings.SplitSeq(line, ". ") {
+			if !strings.Contains(clause, "→") {
+				continue
+			}
+			checked++
+			m := arrow.FindStringSubmatch(clause)
+			if m == nil {
+				t.Errorf("%s: 대상을 패키지 이름으로 적지 않음: %s", doc, clause)
+				continue
+			}
+			for _, name := range quotedNames(m[2]) {
+				if !slices.Contains(all[m[1]], name) {
+					t.Errorf("%s: %s → %s는 v0.1 목록에 없음", doc, m[1], name)
+				}
+			}
+		}
+		if checked == 0 {
+			t.Errorf("%s: 의존 방향이 없음", doc)
+		}
+	}
+}
