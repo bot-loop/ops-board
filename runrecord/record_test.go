@@ -2,6 +2,7 @@ package runrecord
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -126,6 +127,79 @@ func TestOwnHasNoCoreAttributes(t *testing.T) {
 	r.RuleID = ""
 	if s, err := Own(r); err == nil || s != nil {
 		t.Errorf("s = %v, err = %v", s, err)
+	}
+}
+
+// 런타임은 Own의 값을 Validate하기 전에 상태를 success로 채운다. 잘못된 상태로 빠진 수는 여기서만 잡힌다.
+func TestOwnInvalid(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*Run)
+		msg    string
+	}{
+		"no_status":        {func(r *Run) { r.Status, r.Counts = "", nil }, "bot.execution_status"},
+		"bad_status":       {func(r *Run) { r.Status, r.Counts = "ok", nil }, "bot.execution_status"},
+		"negative_latency": {func(r *Run) { r.Latency = -time.Second }, "bot.latency_ms"},
+		"missing_count":    {func(r *Run) { delete(r.Counts, "unmapped") }, "unmapped"},
+		"no_rule_version":  {func(r *Run) { r.RuleVersion = "" }, "bot.rule_version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := valid()
+			c.change(&r)
+			s, err := Own(r)
+			if s != nil || err == nil || !strings.Contains(err.Error(), c.msg) {
+				t.Fatalf("s = %v, err = %v", s, err)
+			}
+		})
+	}
+}
+
+// 런타임은 bot.latency_ms가 없을 때만 워크플로의 실행 시간을 채운다.
+func TestOwnLatency(t *testing.T) {
+	for _, c := range []struct {
+		latency time.Duration
+		want    any
+	}{{0, nil}, {1500 * time.Millisecond, int64(1500)}} {
+		r := valid()
+		r.Latency = c.latency
+		s, err := Own(r)
+		if err != nil || s["bot.latency_ms"] != c.want {
+			t.Errorf("%v: s = %v, err = %v", c.latency, s, err)
+		}
+	}
+}
+
+// 런타임 워커처럼 Own의 값을 record.Run의 JSON으로 넘겨 읽고 필수 속성을 더하면 Validate를 통과한다.
+func TestOwnThroughRuntime(t *testing.T) {
+	for command, keys := range countKeys {
+		t.Run(command, func(t *testing.T) {
+			r := Run{Command: command, Status: "success", RuleID: "slow", RuleVersion: "sha256:1", OutputRef: "sha256:2",
+				Counts: map[string]int64{}, Fingerprints: []string{"a", "b"}}
+			for i, k := range keys {
+				r.Counts[k] = int64(i)
+			}
+			own, err := Own(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(record.Run{Attrs: own})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := record.DecodeRun(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got.Attrs, own) {
+				t.Errorf("got %v, want %v", got.Attrs, own)
+			}
+			maps.Copy(got.Attrs, record.Span{
+				"bot.id": "ops-board", "bot.version": "0123456789abcdef", "bot.trigger": "schedule",
+				"bot.task_key": "ops-board:schedule:1", "bot.execution_status": "success", "bot.data_scope": "internal",
+			})
+			if err := got.Attrs.Validate(nil); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
