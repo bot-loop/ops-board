@@ -19,6 +19,7 @@ import (
 
 	"github.com/bot-loop/bot-record/record"
 	"github.com/bot-loop/ops-board/evidence"
+	"github.com/bot-loop/ops-board/proposal"
 	"github.com/bot-loop/ops-board/rules"
 	"github.com/bot-loop/ops-board/runrecord"
 )
@@ -81,6 +82,9 @@ func wantAttrs(t *testing.T, s record.Span, want map[string]any) {
 		}
 	}
 }
+
+// outputRef는 결과를 stdout으로 낸 실행의 bot.output_ref다.
+func outputRef(stdout string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(stdout))) }
 
 func TestSpanRoundTrip(t *testing.T) {
 	db := database(t, load{"a", "/x", workdays, 400})
@@ -461,6 +465,104 @@ func TestRecordedAppendFailure(t *testing.T) {
 	if code != exitRecord || !strings.Contains(stderr.String(), "실행 기록") {
 		t.Fatalf("%d %s", code, stderr.String())
 	}
+}
+
+// proposeRun은 dir에 제안 하나를 내는 실행이다.
+func proposeRun(dir string, doc proposal.Document, after func(context.Context) error) (runrecord.Run,
+	func(context.Context) (outcome, error)) {
+	r := recordFlags{botVersion: "test", trigger: "human", dataScope: "internal"}.run("propose-issue")
+	r.TaskKey, r.RuleID, r.RuleVersion = "propose-issue:t", "issue-targets", "v"
+	return r, func(context.Context) (outcome, error) {
+		return outcome{code: exitOK, body: []byte("body"), counts: map[string]int64{"proposed": 1},
+			proposed: &record.ProposedAction{Action: "create_issue", Target: "a", Reason: "r"},
+			prepare:  prepareIn(dir, doc), after: after}, nil
+	}
+}
+
+func fileNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// 기록을 남기지 못한 제안은 내지 않는다. 준비한 임시 파일도 지운다.
+func TestRecordedAppendFailureDiscardsProposal(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "spans.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	doc := proposal.Document{ID: "id", Attachments: []proposal.Attachment{{Name: "body.md", Bytes: []byte("본문")}}}
+	r, job := proposeRun(dir, doc, func(context.Context) error { t.Error("after를 부름"); return nil })
+	inner := job
+	job = func(ctx context.Context) (outcome, error) {
+		res, err := inner(ctx)
+		prepare := res.prepare
+		res.prepare = func(ctx context.Context) (proposal.Pending, error) {
+			p, err := prepare(ctx)
+			if n := len(fileNames(t, dir)); n != 2 {
+				t.Errorf("임시 파일 %d개", n)
+			}
+			return p, errors.Join(err, reader.Close())
+		}
+		return res, err
+	}
+	var stdout, stderr strings.Builder
+	code := recorded(t.Context(), env{Stdout: &stdout, Stderr: &stderr, Now: time.Now}, r, fifo, "", job)
+	if code != exitRecord || !strings.Contains(stderr.String(), "실행 기록") {
+		t.Fatalf("%d %s", code, stderr.String())
+	}
+	if names := fileNames(t, dir); len(names) != 0 {
+		t.Errorf("%v", names)
+	}
+}
+
+// 기록한 뒤 이름 바꾸기만 실패하면 종료 코드 4고 after를 부르지 않는다. 이 경우만 proposed가 1로 남는다.
+func TestRecordedCommitFailure(t *testing.T) {
+	dir := t.TempDir()
+	// 첨부 자리에 폴더가 있으면 임시 파일은 써지고 이름 바꾸기가 실패한다.
+	if err := os.Mkdir(filepath.Join(dir, "id.body.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := proposal.Document{ID: "id", Attachments: []proposal.Attachment{{Name: "body.md"}}}
+	r, job := proposeRun(dir, doc, func(context.Context) error { t.Error("after를 부름"); return nil })
+	spanFile := filepath.Join(t.TempDir(), "spans.jsonl")
+	var stdout, stderr strings.Builder
+	code := recorded(t.Context(), env{Stdout: &stdout, Stderr: &stderr, Now: time.Now}, r, spanFile, "", job)
+	if code != exitRecord || !strings.Contains(stderr.String(), "이름 바꾸기") {
+		t.Fatalf("%d %s", code, stderr.String())
+	}
+	if names := fileNames(t, dir); !slices.Equal(names, []string{"id.body.md"}) {
+		t.Errorf("%v", names)
+	}
+	wantAttrs(t, oneSpan(t, spanFile), map[string]any{"bot.execution_status": "success", "bot.ops_board.proposed": int64(1)})
+}
+
+// 결과를 쓴 뒤 시간 상한에 닿아 제안을 내지 못한 실행은 timeout이다.
+func TestRecordedSubmitTimeout(t *testing.T) {
+	dir := t.TempDir()
+	r, job := proposeRun(dir, proposal.Document{ID: "id"}, nil)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	spanFile := filepath.Join(t.TempDir(), "spans.jsonl")
+	var stdout, stderr strings.Builder
+	code := recorded(ctx, env{Stdout: &stdout, Stderr: &stderr, Now: time.Now}, r, spanFile, "", job)
+	if code != exitRecord || len(fileNames(t, dir)) != 0 {
+		t.Fatalf("%d %s", code, stderr.String())
+	}
+	wantAttrs(t, oneSpan(t, spanFile), map[string]any{"bot.execution_status": "timeout",
+		"bot.ops_board.proposed": int64(0), "bot.proposed_action": nil})
 }
 
 // mainEnv가 있으면 테스트 실행 파일이 opsboard로 동작한다.

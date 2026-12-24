@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/bot-loop/bot-record/record"
+	"github.com/bot-loop/ops-board/proposal"
 	"github.com/bot-loop/ops-board/runrecord"
 )
 
@@ -36,13 +37,16 @@ type outcome struct {
 	counts       map[string]int64
 	fingerprints []string
 	proposed     *record.ProposedAction
-	after        func(context.Context) error // 결과를 쓰고 기록한 뒤 실행. nil이면 없음
-	timedOut     bool                        // 시간 상한에 닿았지만 결과는 냄
+	// prepare는 낼 제안 문서를 임시 파일로 쓴다. 기록한 뒤에 Commit한다. nil이면 없음
+	prepare  func(context.Context) (proposal.Pending, error)
+	after    func(context.Context) error // 결과를 쓰고 기록하고 제안을 낸 뒤 실행. nil이면 없음
+	timedOut bool                        // 시간 상한에 닿았지만 결과는 냄
 }
 
 // recorded는 job을 실행해 결과를 쓰고, 쓰기까지의 성패를 실행 기록에 남긴다. job이나 결과 쓰기가 실패해도 기록은 남긴다.
 // 기록 파일은 결과보다 먼저 연다. 검증에 걸리거나 열지 못하면 결과를 내지 않는다.
-// after는 결과를 쓰고 기록까지 남긴 뒤에만 부른다.
+// 제안 문서는 기록 전에 임시 파일까지 써서 제출 실패를 기록에 반영하고, 기록을 남긴 뒤에만 낸다.
+// after는 그 뒤에만 부른다.
 func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string, job func(context.Context) (outcome, error)) int {
 	start := e.Now()
 	res, err := job(ctx)
@@ -70,31 +74,41 @@ func recorded(ctx context.Context, e env, r runrecord.Run, spansOut, out string,
 	if spanErr != nil {
 		return recordFailed(spanErr)
 	}
-	var writeErr error
+	var pending proposal.Pending
+	var outErr error // 결과 쓰기나 제안 준비의 오류
 	if err == nil {
-		writeErr = write(out, res.body, resultFileMode, e.Stdout)
+		if outErr = write(out, res.body, resultFileMode, e.Stdout); outErr != nil {
+			r.Status, r.OutputRef = "failure", ""
+		} else if res.prepare != nil {
+			if pending, outErr = res.prepare(ctx); outErr != nil {
+				r.Status = executionStatus(exitFail, outErr, ctx.Err())
+			}
+		}
 	}
-	if writeErr != nil {
-		_, _ = fmt.Fprintln(e.Stderr, writeErr)
-		r.Status = "failure"
-		// 결과가 나가지 않았고 after도 부르지 않으므로 결과 해시와 제안은 남기지 않고, 낸 제안 수는 0으로 고친다.
+	if outErr != nil {
+		_, _ = fmt.Fprintln(e.Stderr, outErr)
+		// 제안을 내지 않으므로 제안은 남기지 않고, 낸 제안 수는 0으로 고친다.
 		// 제안이 없는 실행의 proposed(block-report)는 저장소에서 읽은 수라 그대로 둔다.
 		if _, ok := r.Counts["proposed"]; ok && r.Proposed != nil {
 			r.Counts["proposed"] = 0
 		}
-		r.OutputRef, r.Proposed = "", nil
+		r.Proposed = nil
 		span, spanErr = runrecord.Span(r)
 	}
 	if spanErr == nil {
 		spanErr = runrecord.Append(spanFile, span)
 	}
 	if spanErr = errors.Join(spanErr, spanFile.Close()); spanErr != nil {
-		return recordFailed(spanErr)
+		return recordFailed(errors.Join(spanErr, pending.Discard()))
 	}
 	if err != nil {
 		return res.code
 	}
-	if writeErr != nil {
+	if outErr != nil {
+		return exitRecord
+	}
+	if err := pending.Commit(); err != nil {
+		_, _ = fmt.Fprintln(e.Stderr, err)
 		return exitRecord
 	}
 	if res.after != nil {

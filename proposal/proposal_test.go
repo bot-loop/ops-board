@@ -346,6 +346,42 @@ func TestOutboxAttachmentFailureLeavesNoDocument(t *testing.T) {
 	}
 }
 
+// Prepare 중간에 실패하면 먼저 쓴 임시 파일도 지운다.
+func TestOutboxPrepareFailureLeavesNothing(t *testing.T) {
+	out := Outbox{Dir: t.TempDir()}
+	d := Document{ID: "id", Attachments: []Attachment{{Name: "body.md"}, {Name: "no-such-dir/body.md"}}}
+	if _, err := out.Prepare(t.Context(), d); err == nil {
+		t.Fatal("오류 없음")
+	}
+	if entries, err := os.ReadDir(out.Dir); err != nil || len(entries) != 0 {
+		t.Errorf("%v %v", entries, err)
+	}
+}
+
+// Commit 전에는 받는 쪽이 보는 이름이 없고, Discard는 임시 파일을 지운다.
+func TestOutboxPrepareHidesDocument(t *testing.T) {
+	out := Outbox{Dir: t.TempDir()}
+	p, err := out.Prepare(t.Context(), Document{ID: "id", Attachments: []Attachment{{Name: "body.md"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(out.Dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("%v %v", entries, err)
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".tmp-") {
+			t.Errorf("%s", e.Name())
+		}
+	}
+	if err := p.Discard(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(out.Dir); err != nil || len(entries) != 0 {
+		t.Errorf("%v %v", entries, err)
+	}
+}
+
 // 받는 쪽 계정은 그룹으로 읽는다. 문서와 첨부 모두 0640이어야 한다.
 func TestOutboxFileMode(t *testing.T) {
 	out := Outbox{Dir: t.TempDir()}
