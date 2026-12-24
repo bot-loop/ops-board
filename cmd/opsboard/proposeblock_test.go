@@ -351,7 +351,9 @@ func TestProposeBlockRetrySameID(t *testing.T) {
 func TestProposeBlockSubmitFailure(t *testing.T) {
 	b := newBlockDir(t)
 	b.attack(t, "a.jsonl", blockAt, 0, attacker("203.0.113.7", 200))
-	blockRun(t, blockAt, exitRecord, b.args("--out-dir", filepath.Join(b.alerts(), "x")))
+	_, got := blockRun(t, blockAt, exitRecord, b.args("--out-dir", filepath.Join(b.alerts(), "x")))
+	wantAttrs(t, oneSpan(t, b.spans()), map[string]any{"bot.execution_status": "failure", "bot.ops_board.proposed": int64(0),
+		"bot.ops_board.targets": int64(1), "bot.proposed_action": nil, "bot.output_ref": outputRef(got.stdout)})
 	out, _ := blockRun(t, blockAt, exitOK, b.args())
 	if out.CoolingDown != 0 || out.cidr() == "" || len(out.Notices) != 1 {
 		t.Errorf("%+v", out)

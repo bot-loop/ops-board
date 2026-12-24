@@ -63,6 +63,13 @@ func propose(ctx context.Context, args []string, e env) int {
 	return exitUsage
 }
 
+// prepareIn은 doc을 dir에 낼 준비를 하는 outcome.prepare다.
+func prepareIn(dir string, doc proposal.Document) func(context.Context) (proposal.Pending, error) {
+	return func(ctx context.Context) (proposal.Pending, error) {
+		return proposal.Outbox{Dir: dir}.Prepare(ctx, doc)
+	}
+}
+
 func proposeMute(ctx context.Context, args []string, e env) int {
 	var o proposeMuteOptions
 	var rec recordFlags
@@ -199,7 +206,8 @@ func runProposeMute(ctx context.Context, o proposeMuteOptions, rule rules.Mute, 
 	if out.Proposal != nil {
 		proposedCount = 1
 		fingerprint, doc := ready[0].latest.Fingerprint, *out.Proposal
-		res.after = func(ctx context.Context) error { return submitMute(ctx, o, fingerprint, doc, now) }
+		res.prepare = prepareIn(o.outDir, doc)
+		res.after = func(ctx context.Context) error { return markMuteProposed(ctx, o.alertsDB, fingerprint, doc.ID, now) }
 	}
 	res.proposed = action
 	res.counts = map[string]int64{"alerts": int64(out.Alerts), "eligible": int64(out.Eligible), "proposed": int64(proposedCount),
@@ -243,17 +251,14 @@ func muteHistories(occurrences []alert.Occurrence, votes []alert.Vote) map[strin
 	return out
 }
 
-// submitMute는 문서를 낸 뒤 제안한 날짜를 남긴다. 남기지 못하면 다음 실행이 같은 ID로 다시 낸다.
-func submitMute(ctx context.Context, o proposeMuteOptions, fingerprint string, doc proposal.Document, now time.Time) (err error) {
-	if err := (proposal.Outbox{Dir: o.outDir}).Submit(ctx, doc); err != nil {
-		return err
-	}
-	store, err := alert.Open(ctx, o.alertsDB)
+// markMuteProposed는 문서를 낸 뒤 제안한 날짜를 남긴다. 남기지 못하면 다음 실행이 같은 ID로 다시 낸다.
+func markMuteProposed(ctx context.Context, alertsDB, fingerprint, id string, now time.Time) (err error) {
+	store, err := alert.Open(ctx, alertsDB)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	return store.MarkProposed(ctx, fingerprint, utcDate(now), doc.ID)
+	return store.MarkProposed(ctx, fingerprint, utcDate(now), id)
 }
 
 type proposeIssueOptions struct {
@@ -364,7 +369,7 @@ func runProposeIssue(ctx context.Context, o proposeIssueOptions, targets rules.I
 	return outcome{code: exitOK, body: body, counts: map[string]int64{"proposed": 1},
 		proposed: &record.ProposedAction{Action: doc.ActionType, Target: target.Container,
 			Reason: targets.ID + "@" + targets.Version + " " + c.Fingerprint},
-		after: func(ctx context.Context) error { return (proposal.Outbox{Dir: o.outDir}).Submit(ctx, doc) },
+		prepare: prepareIn(o.outDir, doc),
 	}, nil
 }
 

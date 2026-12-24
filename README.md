@@ -566,11 +566,12 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose mute`, `propose issue`, `propose block`, `log-errors`, `report`, `block-report`는 실행마다 `record.Span`(bot-record v0.1.1) 한 줄을 `--spans-out`(기본 `out/spans.jsonl`)에 붙임.
 
 - 필수 인자: `--bot-version`, `--trigger`(`human`, `schedule`, `interject`, `bot`), `--data-scope`(`internal`, `customer`)
-- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 검증과 `--spans-out` 열기 → 결과 쓰기 → span 저장 → 알림을 내보냈다는 표시(`burn`, `collect-check`)나 제안 문서 제출(`propose mute`, `propose issue`, `propose block`)
-- span 검증에 걸리거나 파일을 열지 못하면 결과를 내지 않고 종료 코드 4. 결과를 쓴 뒤 span 줄을 붙이지 못하면(디스크 가득 참 등) 결과는 이미 나간 상태이고 종료 코드 4이며 표시와 제출은 하지 않음
+- 순서: 인자·규칙 파일 확인 → 판정과 상태 반영 → span 검증과 `--spans-out` 열기 → 결과 쓰기 → 제안 문서를 `--out-dir`의 임시 파일로 준비(`propose mute`, `propose issue`, `propose block`) → span 저장 → 제안 문서 이름 바꾸기 → 알림을 내보냈거나 제안했다는 표시(`burn`, `collect-check`, `propose mute`, `propose block`)
+- span 검증에 걸리거나 파일을 열지 못하면 결과를 내지 않고 종료 코드 4. 결과를 쓴 뒤 span 줄을 붙이지 못하면(디스크 가득 참 등) 결과는 이미 나간 상태이고 종료 코드 4이며 표시와 제출은 하지 않고 준비한 임시 파일은 지움
 - 인자·규칙 파일 오류는 실행 전이라 span이 없음. 그 뒤의 실패(주말 날짜, 이른 날짜 포함)는 `failure`나 `timeout`으로 남음
 - 결과 쓰기에 실패하면 종료 코드 4이고 span은 `failure`. `bot.output_ref`와 `bot.proposed_action`은 넣지 않고, 수와 지문은 이미 반영한 판정이라 남김. 다만 `propose`가 만든 제안은 나가지 않았으므로 `bot.ops_board.proposed`는 0(`block-report`의 `proposed`는 저장소에서 읽은 수라 그대로). 닫힌 파이프(SIGPIPE)도 같음
-- 표시와 제안 문서 제출의 실패는 span을 남긴 뒤라 종료 코드 4여도 span은 `success`나 `undecidable`
+- 제안 문서를 준비하지 못하면(`--out-dir` 권한, 디스크 가득 참 등) 종료 코드 4이고 span은 `failure`(시간 상한에 닿았으면 `timeout`). `bot.proposed_action`은 넣지 않고 `bot.ops_board.proposed`는 0. 결과는 이미 나갔으므로 `bot.output_ref`는 남김
+- 표시의 실패와 준비를 마친 제안 문서의 이름 바꾸기 실패는 span을 남긴 뒤라 종료 코드 4여도 span은 `success`나 `undecidable`. 이름 바꾸기에 실패한 실행은 문서 없이 `proposed`가 1로 남음
 - `state` 명령은 span 대신 상태 파일의 `candidate_event`에, `vote`는 알림 저장소의 `vote_event`에 남음
 - 서비스 이름, 라우트, span 이름, 오류 문구는 span에 넣지 않음
 
@@ -581,7 +582,7 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 | `bot.task_key` | `slow-candidates:<날짜>`, `cache-cost:<from>/<to>`, `collect:<to>`, `collect-check:<실행 시각의 정시>`, `burn:<실행 시각의 분>`, `card:<알림 지문>`, `propose-mute:<UTC 날짜>`, `propose-issue:<후보 지문>`, `log-errors:<ISO 주>`, `report:<ISO 주>`, `propose-block:<창 끝>`, `block-report:<ISO 주>`. 다시 실행해도 같은 값 |
 | `bot.execution_status` | `success`, `undecidable`(종료 코드 3), `timeout`(`--timeout` 초과), `failure`(`collect-check`가 문제를 찾은 종료 코드 5, `propose mute`와 `propose block`이 파라미터를 거부한 종료 코드 1 포함) |
 | `bot.rule_id`, `bot.rule_version` | 규칙 파일(`rules/slow.yaml`, `rules/collect.yaml`, `rules/burn.yaml`, `rules/card.yaml`, `rules/mute.yaml`, `rules/logs.yaml`, `rules/issue-targets.yaml`, `rules/report.yaml`, `rules/block.yaml`, `rules/block-report.yaml`)의 `id`와 파일 해시. `collect`는 없음 |
-| `bot.output_ref` | 결과 JSON의 SHA-256. 실패하면 없음 |
+| `bot.output_ref` | 결과 JSON의 SHA-256. 결과를 내지 못하면 없음 |
 | `bot.latency_ms` | 실행 시간 |
 | `bot.ops_board.command` | `burn`, `card`, `collect`, `collect-check`, `candidates`, `cache-cost`, `propose-mute`, `propose-issue`, `propose-block`, `log-errors`, `report`, `block-report` |
 | `bot.proposed_action` | `propose`가 제안을 냈을 때만. 액션, 대상(`mute`는 `alert:<지문>`, `issue`는 저장소나 프로젝트, `block`은 차단 대상 대역), 규칙 id·버전·지문 |

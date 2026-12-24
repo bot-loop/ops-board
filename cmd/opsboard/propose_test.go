@@ -171,12 +171,16 @@ func TestProposeMuteWriteFailure(t *testing.T) {
 	}
 }
 
+// 문서를 내지 못한 실행은 낸 제안이 없다. 결과는 나갔으므로 해시는 남는다.
 func TestProposeMuteSubmitFailure(t *testing.T) {
 	a := newAlertsFile(t)
 	a.noisy(t, "demo-shop-latency", 4)
-	if got := runAt(t, now, a.proposeArgs("--out-dir", filepath.Join(a.path, "x"))...); got.code != exitRecord {
+	got := runAt(t, now, a.proposeArgs("--out-dir", filepath.Join(a.path, "x"))...)
+	if got.code != exitRecord || decodePropose(t, got).Proposal == nil {
 		t.Fatalf("%+v", got)
 	}
+	wantAttrs(t, oneSpan(t, a.spans()), map[string]any{"bot.execution_status": "failure", "bot.ops_board.proposed": int64(0),
+		"bot.ops_board.eligible": int64(1), "bot.proposed_action": nil, "bot.output_ref": outputRef(got.stdout)})
 	if out := decodePropose(t, runAt(t, now, a.proposeArgs()...)); out.Proposal == nil || out.CoolingDown != 0 {
 		t.Errorf("%+v", out)
 	}
@@ -536,7 +540,10 @@ func TestProposeRejectsCustomerScope(t *testing.T) {
 
 func TestProposeIssueSubmitFailure(t *testing.T) {
 	f := newIssueFixture(t)
-	if got := runAt(t, now, f.args(f.slow, "--out-dir", filepath.Join(f.db, "x"))...); got.code != exitRecord {
+	got := runAt(t, now, f.args(f.slow, "--out-dir", filepath.Join(f.db, "x"))...)
+	if got.code != exitRecord {
 		t.Fatalf("%+v", got)
 	}
+	wantAttrs(t, oneSpan(t, f.spans()), map[string]any{"bot.execution_status": "failure", "bot.ops_board.proposed": int64(0),
+		"bot.proposed_action": nil, "bot.output_ref": outputRef(got.stdout)})
 }

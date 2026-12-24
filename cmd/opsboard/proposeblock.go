@@ -291,10 +291,13 @@ func runProposeBlock(ctx context.Context, o proposeBlockOptions, rule rules.Bloc
 		"rejected": int64(out.Rejected), "notices": int64(len(out.Notices))})
 	res.counts, res.proposed = counts, action
 	doc, notices := out.Proposal, out.Notices
+	if doc != nil {
+		res.prepare = prepareIn(o.outDir, *doc)
+	}
 	if doc != nil || len(notices) > 0 {
 		res.after = func(ctx context.Context) error {
 			if doc != nil {
-				if err := submitBlock(ctx, o, *doc, mark); err != nil {
+				if err := markBlockProposed(ctx, o.alertsDB, mark); err != nil {
 					return err
 				}
 			}
@@ -382,12 +385,9 @@ func readyBlocks(ctx context.Context, store *alert.Store, rule rules.Block, targ
 	return ready, daily, nil
 }
 
-// submitBlock은 문서를 낸 뒤 기록한다. 기록에 실패하면 다음 실행이 같은 ID로 다시 낸다.
-func submitBlock(ctx context.Context, o proposeBlockOptions, doc proposal.Document, mark alert.BlockProposal) (err error) {
-	if err := (proposal.Outbox{Dir: o.outDir}).Submit(ctx, doc); err != nil {
-		return err
-	}
-	store, err := alert.Open(ctx, o.alertsDB)
+// markBlockProposed는 문서를 낸 뒤 저장소에 남긴다. 남기지 못하면 다음 실행이 같은 ID로 다시 낸다.
+func markBlockProposed(ctx context.Context, alertsDB string, mark alert.BlockProposal) (err error) {
+	store, err := alert.Open(ctx, alertsDB)
 	if err != nil {
 		return err
 	}
