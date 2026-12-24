@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -175,7 +178,7 @@ func TestCacheCostExitCodes(t *testing.T) {
 	}
 }
 
-// 시간 제한이나 취소로 끊긴 조회는 unavailable이 아니라 실패다.
+// 취소로 끊긴 조회는 unavailable이 아니라 실패다.
 func TestCacheCostCriticalPathStopsOnCancel(t *testing.T) {
 	tempo, err := evidence.NewTempo(server(t, func(http.ResponseWriter, *http.Request) {}), "", nil)
 	if err != nil {
@@ -255,5 +258,112 @@ func TestCacheCostCountsOnlyConsecutiveFailures(t *testing.T) {
 		"unavailable:aborted", "unavailable:aborted"}
 	if !slices.Equal(got, want) || requests.Load() != 6 {
 		t.Fatalf("요청 %d번: %v", requests.Load(), got)
+	}
+}
+
+// 임계 경로를 확인하다 --timeout에 닿아도 순위와 그때까지 확인한 결과를 낸다. 남은 상위 접두사는 묻지 않고 timeout으로 둔다.
+func TestCacheCostTimeoutKeepsRanking(t *testing.T) {
+	db := cacheDB(t, map[string]int{"p0:": 400, "p1:": 300, "p2:": 200, "p3:": 100})
+	release := make(chan struct{})
+	var searches atomic.Int64
+	// 첫 접두사에는 답하고 두 번째 검색부터 답하지 않는다.
+	tempo := server(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != "/api/search":
+			_, _ = w.Write([]byte(`{"trace":{"resourceSpans":[{"scopeSpans":[{"spans":[{"spanId":"00f067aa0ba902b7","startTimeUnixNano":"1","endTimeUnixNano":"9"}]}]}]}}`))
+		case searches.Add(1) == 1:
+			_, _ = w.Write([]byte(`{"traces":[{"traceID":"1","spanSets":[{"spans":[{"spanID":"00f067aa0ba902b7","durationNanos":"5"}]}]}]}`))
+		default:
+			<-release
+		}
+	})
+	t.Cleanup(func() { close(release) }) // 서버를 닫기 전에 handler를 끝낸다
+
+	ranking := func(stdout string) (rows []outputPrefix, paths []outputOnPath) {
+		var out cacheCostOutput
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("%v: %q", err, stdout)
+		}
+		for _, row := range out.Prefixes {
+			paths = append(paths, row.CriticalPath)
+			row.CriticalPath = outputOnPath{}
+			rows = append(rows, row)
+		}
+		return rows, paths
+	}
+	full := runAt(t, now, costArgs(db, "--spans-out", filepath.Join(t.TempDir(), "spans.jsonl"))...)
+	wantRows, _ := ranking(full.stdout)
+
+	got := runAt(t, now, costArgs(db, "--tempo", tempo, "--top", "3", "--timeout", "2s")...)
+	if got.code != exitOK {
+		t.Fatalf("%+v", got)
+	}
+	rows, paths := ranking(got.stdout)
+	if len(rows) != 4 || !reflect.DeepEqual(rows, wantRows) {
+		t.Errorf("순위 = %+v, want %+v", rows, wantRows)
+	}
+	cut := outputOnPath{Status: evidence.StatusUnavailable, Reason: "timeout"}
+	want := []outputOnPath{{Status: evidence.StatusOK, Checked: 1, OnPath: 1}, cut, cut, {Status: evidence.StatusSkipped}}
+	if !slices.Equal(paths, want) || searches.Load() != 2 {
+		t.Errorf("검색 %d번: %+v", searches.Load(), paths)
+	}
+	if strings.Count(got.stderr, "경고:") != 2 || strings.Count(got.stderr, "확인하지 못함: timeout") != 2 {
+		t.Errorf("stderr = %s", got.stderr)
+	}
+	wantAttrs(t, oneSpan(t, spansFile(db)), map[string]any{
+		"bot.execution_status": "timeout", "bot.output_ref": fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(got.stdout))),
+		"bot.ops_board.prefixes": int64(4), "bot.ops_board.evidence_missing": int64(3),
+	})
+}
+
+// dueCtx는 due가 참이면 상한 초과로 답한다. 상한에 닿는 시점을 시계에 기대지 않고 정한다.
+type dueCtx struct {
+	context.Context
+	due bool
+}
+
+func (c *dueCtx) Err() error {
+	if c.due {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// lateSource는 조회하는 사이에 ctx가 상한에 닿고 err로 답하는 Tempo다.
+type lateSource struct {
+	evidence.Source
+	ctx     *dueCtx
+	err     error
+	queries int
+}
+
+func (s *lateSource) CacheMissTraces(context.Context, evidence.CacheMissQuery) ([]evidence.Match, error) {
+	s.queries++
+	s.ctx.due = true
+	return nil, s.err
+}
+
+// 상한에 닿는 순간 끝난 조회의 답은 버리지 않는다. 이미 닿은 뒤에는 연속 실패 중단보다 timeout을 먼저 적고 묻지 않는다.
+func TestMissOnPathAtDeadline(t *testing.T) {
+	timeout := outputOnPath{Status: evidence.StatusUnavailable, Reason: "timeout"}
+	for name, c := range map[string]struct {
+		due, abort bool
+		err        error
+		want       outputOnPath
+		queries    int
+	}{
+		"answered":      {want: outputOnPath{Status: evidence.StatusNoSample}, queries: 1},
+		"failed":        {err: errors.New("끊김"), want: timeout, queries: 1},
+		"expired":       {due: true, want: timeout},
+		"expired_abort": {due: true, abort: true, want: timeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := &dueCtx{t.Context(), c.due}
+			src := &lateSource{ctx: ctx, err: c.err}
+			got, err := missOnPath(ctx, src, evidence.CacheMissQuery{}, true, c.abort, io.Discard)
+			if err != nil || got != c.want || src.queries != c.queries {
+				t.Fatalf("%+v %v, 조회 %d번", got, err, src.queries)
+			}
+		})
 	}
 }

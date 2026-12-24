@@ -11,6 +11,7 @@ import (
 
 	"github.com/bot-loop/ops-board/evidence"
 	"github.com/bot-loop/ops-board/export"
+	"github.com/bot-loop/ops-board/internal/backend"
 	"github.com/bot-loop/ops-board/rules"
 	"github.com/bot-loop/ops-board/runrecord"
 	"github.com/bot-loop/ops-board/sketch"
@@ -54,7 +55,7 @@ type outputPrefix struct {
 
 type outputOnPath struct {
 	Status  evidence.Status `json:"status"`
-	Reason  string          `json:"reason,omitempty"` // 연속 실패로 조회하지 않은 aborted에만
+	Reason  string          `json:"reason,omitempty"` // 연속 실패로 조회하지 않은 aborted, --timeout에 닿은 timeout에만
 	Checked int             `json:"checked"`
 	OnPath  int             `json:"on_path"`
 }
@@ -198,7 +199,8 @@ func rankCacheCost(ctx context.Context, o cacheCostOptions, p cacheCostPlan, e e
 	if err != nil {
 		return fail(exitFail, err)
 	}
-	return outcome{code: exitOK, body: body, counts: summarizeCacheCost(out)}, nil
+	return outcome{code: exitOK, body: body, counts: summarizeCacheCost(out),
+		timedOut: errors.Is(ctx.Err(), context.DeadlineExceeded)}, nil
 }
 
 // summarizeCacheCost는 실행 기록에 남길 수다.
@@ -215,23 +217,31 @@ func summarizeCacheCost(out cacheCostOutput) map[string]int64 {
 	return counts
 }
 
-// missOnPath는 조회 실패를 경고와 unavailable로 남긴다. 전체 시간 제한을 넘긴 것만 오류다.
+// missOnPath는 조회 실패를 경고와 unavailable로 남긴다. 취소만 오류다.
+// 전체 시간 제한에 닿으면 이미 계산한 순위를 버리지 않도록 unavailable(timeout)로 남긴다. 닿은 뒤에는 조회하지 않는다.
 // abort면 조회하지 않고 unavailable(aborted)로 남긴다.
 func missOnPath(ctx context.Context, src evidence.Source, q evidence.CacheMissQuery, inTop, abort bool, stderr io.Writer) (outputOnPath, error) {
+	unavailable := func(reason string) (outputOnPath, error) {
+		_, _ = fmt.Fprintf(stderr, "경고: %s %s의 임계 경로를 확인하지 못함: %s\n", q.Service, q.KeyPrefix, reason)
+		return outputOnPath{Status: evidence.StatusUnavailable, Reason: reason}, nil
+	}
 	switch {
 	case src == nil:
 		return outputOnPath{Status: evidence.StatusNotRequested}, nil
 	case !inTop:
 		return outputOnPath{Status: evidence.StatusSkipped}, nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return unavailable(backend.ReasonTimeout)
 	case abort:
-		_, _ = fmt.Fprintf(stderr, "경고: %s %s의 임계 경로를 확인하지 못함: %s\n", q.Service, q.KeyPrefix, reasonAborted)
-		return outputOnPath{Status: evidence.StatusUnavailable, Reason: reasonAborted}, nil
+		return unavailable(reasonAborted)
 	}
 	got, err := evidence.MissOnPath(ctx, src, q)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return outputOnPath{}, fmt.Errorf("임계 경로 확인 중단: %w", ctxErr)
-	}
+	ctxErr := ctx.Err()
 	switch {
+	case errors.Is(ctxErr, context.Canceled):
+		return outputOnPath{}, fmt.Errorf("임계 경로 확인 중단: %w", ctxErr)
+	case err != nil && ctxErr != nil:
+		return unavailable(backend.ReasonTimeout)
 	case err != nil:
 		_, _ = fmt.Fprintf(stderr, "경고: %s %s의 임계 경로를 확인하지 못함: %v\n", q.Service, q.KeyPrefix, err)
 		return outputOnPath{Status: evidence.StatusUnavailable}, nil

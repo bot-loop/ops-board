@@ -419,6 +419,7 @@ go run ./cmd/opsboard cache-cost --db out/sketch.db --rules rules/slow.yaml --ow
 - `--to`는 닫힌 시간 창의 끝(지금보다 5분 이상 지난 정시)까지
 - `--tempo`를 주면 비용 상위 `--top`개의 표본 미스(`evidence.sample_traces`개)가 요청의 임계 경로에 있는지 `critical_path`에 셈
 - 조회에 실패한 접두사는 `critical_path.status`가 `unavailable`이고 종료 코드는 그대로 0. 접두사 3개에서 연달아 실패하면 남은 상위 접두사는 조회하지 않고 `reason`을 `aborted`로 냄. 성공한 조회(`ok`, `no_sample`)가 끼면 처음부터 셈
+- 임계 경로를 확인하다가 `--timeout`에 닿으면 순위와 그때까지 확인한 결과를 냄. 남은 상위 접두사는 `unavailable`, `reason`은 `timeout`. 종료 코드 0, 실행 기록은 `timeout`. 순위를 계산하기 전에 닿으면 결과 없이 종료 코드 1
 - 저장소와 경로는 `rules/cache-owners.yaml`에서 `(service, key_prefix)`가 같은 줄을 씀. 없으면 `null`. 사람이 PR로 고침
 - 계약은 `docs/design/v0.1.md`의 #6 절
 
@@ -662,7 +663,7 @@ go test -race ./...
 - 표본 수 등 `evidence`의 값은 가정값. 잘린 trace(`PARTIAL`) 응답, 여러 서비스에 걸친 trace의 시계 차이, 대용량 Tempo의 검색 시간은 확인하지 못함
 - Tempo 무응답 때의 중단과 `--timeout` 처리는 가짜 Tempo로 확인함. 요청 제한 시간은 테스트에서 100ms로 줄였고, 실제 30초로 세 후보를 기다리는 실행은 하지 않음
 - `cache-cost`의 연속 실패 중단은 100ms로 줄인 요청 제한 시간의 가짜 Tempo로 확인함. 중단 전까지는 접두사마다 30초를 기다림
-- 응답은 하지만 느린 Tempo는 중단하지 않음. `--timeout`까지 읽고 `candidates`는 남은 후보를 `timeout`으로 냄. `cache-cost`는 결과 없이 종료 코드 1
+- 응답은 하지만 느린 Tempo는 중단하지 않음. `--timeout`까지 읽고 `candidates`는 남은 후보를, `cache-cost`는 남은 상위 접두사를 `timeout`으로 냄
 - `cache-cost`: 합성 span으로 순위, 시간대별 합, 적중 없는 창, 음수, 접두사 거부와 상한, v1 파일 올리기를 `go test -race`로 확인함
 - 로컬 스택에서 데모 부하 30초를 `spans.jsonl`로 받아 임시 코드로 `sketch`에 넣고 `cache-cost --tempo`를 실행함. `item:` 적중 28, 미스 9, 표본 3건 모두 임계 경로 위. 닫힌 창을 기다리지 않으려고 사본에서 시계를 2시간 앞으로 둠
 - 실제 서비스에는 `opsboard.cache.*` 속성을 내는 계측이 없음. 붙이기 전까지 데모와 합성 span으로만 확인
