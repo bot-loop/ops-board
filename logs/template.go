@@ -92,13 +92,14 @@ func closing(s string, i int) int {
 // closesLater는 i의 아포스트로피가 사실은 값을 여는 따옴표일 때 짝이 될 작은따옴표가 뒤에 있는지 본다.
 // is' 값', q'값', is't 값'은 users', O'Brien, can't와 앞모양이 같아 뒤를 봐야 갈린다.
 // 뒤에서 따로 열고 닫힌 따옴표와 단어 사이의 아포스트로피는 짝으로 세지 않는다.
+// 여는 모양이어도 닫히지 않으면 짝으로 센다. is' 값:'을의 닫는 따옴표와 can't open 'kim의 여는 따옴표는 모양이 같다.
 func closesLater(s string, i int) bool {
 	for j := i + 1; j < len(s); j++ {
 		switch {
 		case s[j] == '"' || s[j] == '`' || opens(s, j):
 			end := closing(s, j)
 			if end >= len(s) {
-				return strings.Contains(s[j+1:], "'")
+				return strings.Contains(s[j:], "'")
 			}
 			j = end
 		case s[j] == '\'' && (!apostrophe(s, j) || glued(s, j)):

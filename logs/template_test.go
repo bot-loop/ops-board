@@ -70,6 +70,13 @@ func TestTemplateMasksApostropheLikeQuote(t *testing.T) {
 		"after_masked_pair":      {"file 'kim' is' hunter' bad", "file '*' is'*"},
 		"after_real_apostrophe":  {"can't log in, is' hunter' bad", "can'*"},
 		"contraction_possessive": {"can't load users' table", "can'*"},
+		// 값을 닫는 따옴표가 새 값을 여는 따옴표처럼 보인다.
+		"mark_then_korean":  {"is' hunter:'을", "is'*"},
+		"mark_then_word":    {"q'SECRET:'and", "q'*"},
+		"space_then_word":   {"is' hunter 'and more", "is'*"},
+		"mark_after_pair":   {"is' my 'x' hunter:'을", "is'*"},
+		"two_marked_values": {"is' hunter:'을 is' kim:'을", "is'*"},
+		"unclosed_opener":   {"can't open 'kim", "can'*"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := Template(c.body); got != c.want {
@@ -91,7 +98,6 @@ func TestTemplateKeepsApostropheBeforePairs(t *testing.T) {
 		"possessive_in_backtick": {"can't open `the users' list` now", "can't open `*` now"},
 		"escaped_in_quotes":      {`can't open 'a\' b' now`, `can't open '*' now`},
 		"empty":                  {"users' token '' missing", "users' token '*' missing"},
-		"unclosed":               {"can't open 'kim", "can't open '*"},
 		"unclosed_double":        {`can't open "kim`, `can't open "*`},
 		"after_equal":            {"can't use k='v'", "can't use k='*'"},
 		"after_colon":            {"can't use k:'v'", "can't use k:'*'"},
