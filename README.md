@@ -559,6 +559,7 @@ go run ./cmd/opsboard block-report --week 2026-W53 --records block-records.json 
 - 승인은 두 번째 승인 시각의 주에 셈. 30분 안에 승인이 둘이 되지 않은 것은 제출한 주의 `unapproved`
 - `execution`은 `readback_failed`, `apply_failed`, `readback_unknown`, `applied` 순으로 하나에만 셈. 확인하지 않은 적용은 성공이 아님
 - `overdue`는 주와 무관하게 `observed_at`에 남아 있던 규칙
+- 알림 저장소의 내용은 고치지 않음. WAL 파일이라 읽은 뒤 DB 옆에 `-shm`, `-wal`이 남고, 두 파일이 없으면 디렉터리에 쓸 수 있어야 함
 - 종료 코드: 0 보고를 냄(경고가 있어도 0), 1 기록 파일이나 저장소 실패, 2 인자·규칙 파일 오류와 닫히지 않은 주, 4 실행 기록이나 결과 저장 실패
 
 ## 실행 기록
